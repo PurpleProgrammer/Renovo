@@ -7,6 +7,7 @@ use file_renamer_core::checksum::{self, Algo, Verdict};
 use file_renamer_core::engine::{self, Group, Item, Mode, Request, Status};
 use file_renamer_core::episodes::{self, ListFormat};
 use file_renamer_core::history::{self, Action, OnConflict};
+use file_renamer_core::loudness::{self, Ffmpeg, Measured, Peaks, Scope};
 use file_renamer_core::provider::{Lookup, Source, UreqHttp};
 use file_renamer_core::rules::{CaseMode, Position, Rule};
 use file_renamer_core::settings;
@@ -51,6 +52,10 @@ enum Command {
     /// `tracks --preset` applies to files whose tracks may differ.
     #[command(subcommand)]
     Presets(PresetsCommand),
+    /// Bring quiet (or loud) FLAC and WAV files to one loudness without
+    /// changing their sound, also in surround (needs FFmpeg). Without a
+    /// target, lists loudness and peaks.
+    Loudness(LoudnessArgs),
     /// List past renames.
     History,
     /// Take back a rename; without an id, the most recent one.
@@ -158,6 +163,45 @@ struct TracksArgs {
     /// Set a track's name, e.g. 2=Deutsch; 2= removes it. Can be given several times.
     #[arg(long, value_name = "ID=NAME")]
     name: Vec<String>,
+    /// Write the changed files into this folder and keep the originals.
+    /// Default: the originals are replaced; the old file goes to the recycle bin.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// On drives without a recycle bin, delete the old file for good.
+    #[arg(long)]
+    no_trash: bool,
+    /// Look in subfolders too.
+    #[arg(short, long)]
+    recursive: bool,
+    /// Do not ask for confirmation.
+    #[arg(short, long)]
+    yes: bool,
+}
+
+#[derive(clap::Args)]
+struct LoudnessArgs {
+    /// FLAC and WAV files, or folders that hold them.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    /// The loudness to reach, in LUFS, e.g. -16. Louder is nearer to 0.
+    #[arg(short, long, value_name = "LUFS", allow_hyphen_values = true)]
+    target: Option<f64>,
+    /// Take the loudness of this file or folder as the target, e.g. an album
+    /// that sounds right. Can be given several times.
+    #[arg(long, value_name = "PATH", conflicts_with = "target")]
+    like: Vec<PathBuf>,
+    /// Bring each file to the target on its own. Default: the files of a
+    /// folder get one gain, so that an album keeps its quiet and loud pieces.
+    #[arg(long)]
+    each: bool,
+    /// Apply the full gain and let a limiter hold back the peaks that would
+    /// go too high. Default: the gain is lowered until the highest peak fits,
+    /// which leaves the sound exactly as it was.
+    #[arg(long)]
+    limit: bool,
+    /// The highest peak allowed afterwards, in dBFS.
+    #[arg(long, value_name = "DBFS", default_value_t = -1.0, allow_hyphen_values = true)]
+    ceiling: f64,
     /// Write the changed files into this folder and keep the originals.
     /// Default: the originals are replaced; the old file goes to the recycle bin.
     #[arg(short, long)]
@@ -411,7 +455,8 @@ enum ConfigCommand {
     /// Show settings and where they are stored.
     Show,
     /// Set a value: tmdb-key, language, series-source, acoustid-key, opensubtitles-key,
-    /// opensubtitles-user, opensubtitles-password, subtitle-languages, mkvtoolnix-path.
+    /// opensubtitles-user, opensubtitles-password, subtitle-languages, mkvtoolnix-path,
+    /// ffmpeg-path.
     Set { key: String, value: String },
 }
 
@@ -451,6 +496,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Subtitles(args) => fetch_subtitles(args),
         Command::Tracks(args) => change_tracks(args),
         Command::Presets(cmd) => presets(cmd),
+        Command::Loudness(args) => change_loudness(args),
         Command::History => {
             let entries = history::load();
             if entries.is_empty() {
@@ -1641,6 +1687,233 @@ fn explain_tracks(reason: &str) -> String {
     }
 }
 
+fn explain_loudness(reason: &str) -> String {
+    match reason {
+        "no_ffmpeg" => "FFmpeg is not installed (ffmpeg.org; on Windows: winget install Gyan.FFmpeg), or set its folder: renovo config set ffmpeg-path <folder>".into(),
+        "unreadable" => "cannot be read as sound".into(),
+        "no_audio" => "holds no sound".into(),
+        "not_lossless" => "not a lossless FLAC or WAV file, left alone".into(),
+        "silent" => "silent, left alone".into(),
+        "target_exists" => "a file of this name already exists in the target folder".into(),
+        "no_trash" => "the drive has no recycle bin, the original stays (allow with --no-trash)".into(),
+        other => other.to_string(),
+    }
+}
+
+fn level(value: Option<f64>, unit: &str) -> String {
+    match value {
+        Some(v) => format!("{v:>6.1} {unit}"),
+        None => format!("{:>6} {unit}", "-"),
+    }
+}
+
+/// Measures the files one after the other and says how far it is.
+fn measure_all(tool: &Ffmpeg, files: &[PathBuf]) -> Vec<(PathBuf, Result<Measured, String>)> {
+    files
+        .iter()
+        .map(|path| {
+            let result = loudness::measure(tool, path, |n| {
+                eprint!("\rMeasuring {}: {n}%   ", name(path));
+            });
+            eprint!("\r{:width$}\r", "", width = name(path).chars().count() + 20);
+            (path.clone(), result)
+        })
+        .collect()
+}
+
+fn change_loudness(args: LoudnessArgs) -> Result<ExitCode, String> {
+    let saved = settings::load();
+    let tool = Ffmpeg::find(&saved.ffmpeg_path).ok_or_else(|| explain_loudness("no_ffmpeg"))?;
+    let files = loudness::find(&absolute(&args.paths), args.recursive);
+    if files.is_empty() {
+        return Err("No FLAC or WAV files found.".into());
+    }
+    let mut target = args.target;
+    if !args.like.is_empty() {
+        let models = loudness::find(&absolute(&args.like), true);
+        let measured: Vec<Measured> = measure_all(&tool, &models)
+            .into_iter()
+            .filter_map(|(_, m)| m.ok())
+            .collect();
+        let all: Vec<&Measured> = measured.iter().collect();
+        let found = loudness::together(&all)
+            .ok_or("The files given with --like hold no sound that can be measured.")?;
+        println!(
+            "Target: {found:.1} LUFS, the loudness of {} files given with --like.\n",
+            measured.len()
+        );
+        target = Some(found);
+    }
+
+    let mut failed = 0;
+    let mut measured: Vec<(PathBuf, Measured)> = Vec::new();
+    let mut folder: Option<PathBuf> = None;
+    for (path, result) in measure_all(&tool, &files) {
+        let parent = path.parent().map(PathBuf::from);
+        if parent != folder {
+            if let Some(dir) = &parent {
+                println!("{}", dir.display());
+            }
+            folder = parent;
+        }
+        match result {
+            Ok(m) => {
+                println!(
+                    "  {}   peak {}   {}, {}   {}",
+                    level(m.loudness, "LUFS"),
+                    level(m.peak, "dBFS"),
+                    m.codec,
+                    m.channels,
+                    name(&path)
+                );
+                measured.push((path, m));
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("  {}: {}", name(&path), explain_loudness(&e));
+            }
+        }
+    }
+    let Some(target) = target else {
+        println!(
+            "\nLouder is nearer to 0. Change the files with --target LUFS, or with --like <files that sound right>."
+        );
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    let options = loudness::Options {
+        target,
+        scope: if args.each { Scope::File } else { Scope::Album },
+        peaks: if args.limit {
+            Peaks::Limit
+        } else {
+            Peaks::Lower
+        },
+        ceiling: args.ceiling,
+    }
+    .checked();
+    let pairs: Vec<(&Path, &Measured)> = measured.iter().map(|(p, m)| (p.as_path(), m)).collect();
+    let gains = loudness::plan(&pairs, options);
+    println!("\nTo {:.1} LUFS:", options.target);
+    let (mut held, mut limited) = (false, false);
+    for ((path, _), gain) in measured.iter().zip(&gains) {
+        match gain {
+            None => println!("  {}: {}", name(path), explain_loudness("silent")),
+            Some(g) if !g.change => {
+                println!("  {:>+7.1} dB   stays as it is   {}", 0.0, name(path))
+            }
+            Some(g) => {
+                let note = if g.limiter {
+                    limited = true;
+                    "  (limiter)"
+                } else if g.wanted > g.gain + 0.05 {
+                    held = true;
+                    "  (held back by the peaks)"
+                } else {
+                    ""
+                };
+                println!(
+                    "  {:>+7.1} dB   {:>6.1} LUFS   peak {:>6.1} dBFS   {}{note}",
+                    g.gain,
+                    g.loudness,
+                    g.peak,
+                    name(path)
+                );
+            }
+        }
+    }
+    if held {
+        println!(
+            "\nThe highest peak leaves no room for the whole gain; the sound stays untouched. With --limit a limiter holds back the peaks and the target is reached."
+        );
+    }
+    if limited {
+        println!(
+            "\nA limiter holds back the few peaks that would go over {:.1} dBFS.",
+            options.ceiling
+        );
+    }
+    let output = args.output.map(|o| absolute(&[o]).remove(0));
+    let open = gains
+        .iter()
+        .flatten()
+        .filter(|g| g.change || output.is_some())
+        .count();
+    if open == 0 {
+        println!("\nNothing to change.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !args.yes {
+        eprint!("\nWrite {open} files anew? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        if !matches!(
+            answer.trim().to_lowercase().as_str(),
+            "y" | "yes" | "j" | "ja"
+        ) {
+            println!("Nothing was changed.");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    let without_trash = args.no_trash || saved.replace_without_trash;
+    let paths: Vec<&PathBuf> = measured.iter().map(|(p, _)| p).collect();
+    let several = loudness::several_folders(&paths);
+    let mut done = 0;
+    let mut run: Option<String> = None;
+    for ((path, m), gain) in measured.iter().zip(&gains) {
+        let Some(gain) = gain else { continue };
+        let folder = output
+            .as_deref()
+            .map(|out| loudness::target_folder(out, path, several));
+        let result = loudness::apply(
+            &tool,
+            path,
+            m,
+            gain,
+            folder.as_deref(),
+            without_trash,
+            |n| {
+                eprint!("\r{}: {n}%   ", name(path));
+            },
+        );
+        eprint!("\r");
+        match result {
+            Ok(applied) => {
+                let what = match applied.outcome {
+                    loudness::Outcome::Written => "written anew",
+                    loudness::Outcome::Copied => "already so, copied",
+                    loudness::Outcome::Unchanged => "already so",
+                };
+                if applied.outcome != loudness::Outcome::Unchanged {
+                    done += 1;
+                }
+                if let Some(change) = applied.change {
+                    match history::note_loudness(run.as_deref(), change) {
+                        Ok(id) => run = Some(id),
+                        Err(e) => eprintln!("Not written to the history: {e}"),
+                    }
+                }
+                println!("{}: {what}          ", name(path));
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("{}: {}          ", name(path), explain_loudness(&e));
+            }
+        }
+    }
+    println!("\nDone: {done} files, {failed} failed.");
+    if let Some(id) = &run {
+        println!("Take it back with: renovo undo {id}");
+    }
+    Ok(if failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn explain_archive(reason: &str) -> String {
     match reason {
         "needs_password" => {
@@ -1757,6 +2030,14 @@ fn config(cmd: ConfigCommand) -> Result<ExitCode, String> {
                     &s.mkvtoolnix_path
                 }
             );
+            println!(
+                "ffmpeg-path:            {}",
+                if s.ffmpeg_path.is_empty() {
+                    "searched"
+                } else {
+                    &s.ffmpeg_path
+                }
+            );
         }
         ConfigCommand::Set { key, value } => {
             match key.as_str() {
@@ -1767,6 +2048,7 @@ fn config(cmd: ConfigCommand) -> Result<ExitCode, String> {
                 "opensubtitles-user" => s.opensubtitles_user = value.trim().to_string(),
                 "opensubtitles-password" => s.opensubtitles_password = value,
                 "mkvtoolnix-path" => s.mkvtoolnix_path = value.trim().to_string(),
+                "ffmpeg-path" => s.ffmpeg_path = value.trim().to_string(),
                 "subtitle-languages" => {
                     s.subtitle_languages = subtitles::languages(&value).join(",")
                 }
@@ -1777,7 +2059,7 @@ fn config(cmd: ConfigCommand) -> Result<ExitCode, String> {
                         _ => return Err("series-source is tmdb or tvmaze.".into()),
                     }
                 }
-                _ => return Err("Known keys: tmdb-key, language, series-source, acoustid-key, opensubtitles-key, opensubtitles-user, opensubtitles-password, subtitle-languages, mkvtoolnix-path.".into()),
+                _ => return Err("Known keys: tmdb-key, language, series-source, acoustid-key, opensubtitles-key, opensubtitles-user, opensubtitles-password, subtitle-languages, mkvtoolnix-path, ffmpeg-path.".into()),
             }
             settings::save(&s).map_err(|e| e.to_string())?;
             println!("Saved.");

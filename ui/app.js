@@ -51,6 +51,12 @@ const state = {
   // preset (each file arranged on its own by the rules of the preset at index `preset` among
   // the saved ones); a row then carries the preset's plan for it, or planError.
   tracks: { rows: [], model: null, layout: [], output: null, lastOutput: null, busy: false, tools: undefined, mode: 'hand', preset: 0 },
+  // Audio files whose volume is changed: rows of { path, state, measured, gain, percent, outcome, error };
+  // state is measuring, ready, failed, working or done. `gain` is what the plan gives the file
+  // (null for a silent one). Tool: undefined until asked, then null or [program, version].
+  // `like` counts the files of a model being measured: { n, m }. `run` is the history entry of
+  // the last batch, so that taking it back makes its rows ready again.
+  loudness: { rows: [], output: null, lastOutput: null, busy: false, measuring: false, tool: undefined, like: null, run: null },
   // The search for a newer version: what is running, what was found.
   update: { busy: null, found: null, error: null, checked: false },
   // Groups whose list of missing episodes is unfolded.
@@ -98,6 +104,7 @@ async function start() {
     listen('watch', (event) => watched(event.payload || []));
     listen('update-progress', (event) => updateProgress(event.payload));
     listen('tracks-progress', (event) => trackProgress(event.payload));
+    listen('loudness-progress', (event) => loudnessProgress(event.payload));
     // The app was started again while it was running, perhaps with a folder.
     listen('open-paths', (event) => {
       if (!isRename()) show(MODES.includes(state.settings.last_view) ? state.settings.last_view : 'movie');
@@ -143,6 +150,7 @@ function dropZone() {
   if (state.view === 'checksums') return $('drop-sums');
   if (state.view === 'archives') return $('drop-archives');
   if (state.view === 'tracks') return $('drop-tracks');
+  if (state.view === 'loudness') return $('drop-loudness');
   if (state.view === 'subtitles') return $('drop-subtitles');
   return null;
 }
@@ -301,6 +309,49 @@ function bind() {
     $('trk-preset').options[$('trk-preset').selectedIndex].textContent = preset.name.trim() || t('trk.preset_untitled');
     presetsChanged(false);
   });
+  $('vol-files').addEventListener('click', () => pick('files'));
+  $('vol-folder').addEventListener('click', () => pick('folder'));
+  $('vol-clear').addEventListener('click', () => {
+    if (state.loudness.busy) return;
+    state.loudness.rows = [];
+    renderLoudness();
+  });
+  $('vol-go').addEventListener('click', applyLoudness);
+  $('vol-target').addEventListener('change', () => {
+    const target = Number($('vol-target').value);
+    if (state.loudness.busy || !Number.isFinite(target) || $('vol-target').value === '') return renderLoudness();
+    loudnessOptions().target = Math.min(-5, Math.max(-40, Math.round(target * 10) / 10));
+    loudnessChanged();
+  });
+  $('vol-like').addEventListener('click', targetFromModel);
+  document.querySelectorAll('#vol-scopes .trk-mode').forEach((button) =>
+    button.addEventListener('click', () => {
+      if (state.loudness.busy) return;
+      loudnessOptions().scope = button.dataset.scope;
+      loudnessChanged();
+    }),
+  );
+  document.querySelectorAll('#vol-peaks .trk-mode').forEach((button) =>
+    button.addEventListener('click', () => {
+      if (state.loudness.busy) return;
+      loudnessOptions().peaks = button.dataset.peaks;
+      loudnessChanged();
+    }),
+  );
+  $('vol-replace').addEventListener('click', () => {
+    if (state.loudness.busy) return;
+    state.loudness.output = null;
+    renderLoudness();
+  });
+  // The folder chosen before is taken again; the button beside it chooses another.
+  $('vol-elsewhere').addEventListener('click', () => {
+    const box = state.loudness;
+    if (box.busy || box.output) return;
+    if (!box.lastOutput) return pickLoudnessOutput();
+    box.output = box.lastOutput;
+    renderLoudness();
+  });
+  $('vol-output').addEventListener('click', pickLoudnessOutput);
   $('trk-rename').addEventListener('click', () => {
     const files = state.tracks.rows.filter((row) => row.state === 'done').map((row) => row.target);
     show(MODES.includes(state.settings.last_view) ? state.settings.last_view : 'movie');
@@ -380,13 +431,16 @@ function bind() {
       opensubtitles_password: $('set-os-password').value,
       subtitle_languages: $('set-os-langs').value.trim(),
       mkvtoolnix_path: $('set-mkvtoolnix').value.trim(),
+      ffmpeg_path: $('set-ffmpeg').value.trim(),
       language: $('set-lang').value,
       series_source: $('set-series').value,
       ui_language: $('set-ui').value,
     });
     await saveSettings(false);
     state.tracks.tools = undefined;
+    state.loudness.tool = undefined;
     renderToolsHelp();
+    renderFfmpegHelp();
     setLanguage(state.settings.ui_language);
     nameTray();
     renderPin();
@@ -430,7 +484,7 @@ function show(view) {
     else b.removeAttribute('aria-current');
   });
   $('view-rename').hidden = !isRename();
-  for (const page of ['subtitles', 'archives', 'tracks', 'checksums', 'history', 'settings']) $(`view-${page}`).hidden = view !== page;
+  for (const page of ['subtitles', 'archives', 'tracks', 'loudness', 'checksums', 'history', 'settings']) $(`view-${page}`).hidden = view !== page;
 
   if (isRename()) {
     $('rename-title').textContent = t(`nav.${view}`);
@@ -463,6 +517,8 @@ function show(view) {
     $('set-os-langs').value = state.settings.subtitle_languages || '';
     $('set-mkvtoolnix').value = state.settings.mkvtoolnix_path || '';
     renderToolsHelp();
+    $('set-ffmpeg').value = state.settings.ffmpeg_path || '';
+    renderFfmpegHelp();
     $('set-lang').value = state.settings.language || 'de';
     $('set-series').value = state.settings.series_source || 'tvmaze';
     $('set-ui').value = state.settings.ui_language || '';
@@ -485,6 +541,13 @@ function show(view) {
   } else if (view === 'tracks') {
     renderTracks();
     askTools().then(renderTracks);
+  } else if (view === 'loudness') {
+    renderLoudness();
+    askFfmpeg().then(() => {
+      renderLoudness();
+      // Files that were added before FFmpeg was there are measured now.
+      measureLoudness();
+    });
   } else if (view === 'subtitles') {
     renderSubtitles();
   } else if (view === 'checksums') {
@@ -600,6 +663,16 @@ async function addPaths(paths) {
       if (!found.length) toast(t('trk.none'), null, true);
       renderTracks();
       readTracks(fresh);
+      return;
+    }
+    if (state.view === 'loudness') {
+      const found = await invoke('loudness_find', { paths });
+      const known = new Set(state.loudness.rows.map((row) => row.path));
+      const fresh = found.filter((path) => !known.has(path)).map((path) => ({ path, state: 'waiting' }));
+      state.loudness.rows.push(...fresh);
+      if (!found.length) toast(t('vol.none'), null, true);
+      renderLoudness();
+      measureLoudness();
       return;
     }
     if (state.view === 'archives') {
@@ -1360,6 +1433,258 @@ function renderTracks() {
       }
     }
     tr.append(result);
+    body.append(tr);
+  }
+}
+
+// ---------- Loudness ----------
+
+const loudnessOptions = () => (state.settings.loudness ||= { target: -18, scope: 'album', peaks: 'lower', ceiling: -1 });
+// One decimal and a real minus sign; a gain also says plus.
+const level = (n) => n.toFixed(1).replace('-', '−');
+const gainText = (n) => `${n > 0 ? '+' : ''}${level(n)} dB`;
+
+async function askFfmpeg() {
+  if (state.loudness.tool !== undefined) return state.loudness.tool;
+  try {
+    state.loudness.tool = await invoke('loudness_tool');
+  } catch {
+    state.loudness.tool = null;
+  }
+  return state.loudness.tool;
+}
+
+async function renderFfmpegHelp() {
+  const tool = await askFfmpeg();
+  $('set-ffmpeg-help').textContent = tool ? t('settings.ffmpeg_found', { version: tool[1] || 'FFmpeg', path: tool[0] }) : t('settings.ffmpeg_none');
+}
+
+// Asks for the folder the changed files are written to. Cancelling leaves the choice as it was.
+async function pickLoudnessOutput() {
+  const box = state.loudness;
+  if (box.busy) return;
+  const folder = await dialog.open({ directory: true, defaultPath: box.output || undefined });
+  if (!folder || box.busy) return;
+  box.output = box.lastOutput = Array.isArray(folder) ? folder[0] : folder;
+  renderLoudness();
+}
+
+function loudnessProgress(progress) {
+  const row = state.loudness.rows.find((r) => r.path === progress.path);
+  if (!row || (row.state !== 'working' && row.state !== 'measuring')) return;
+  row.percent = progress.percent;
+  renderLoudness();
+}
+
+// Measures the waiting files one after the other; each one that is done joins the plan.
+// Only one round runs at a time; files added meanwhile are taken up by it.
+async function measureLoudness() {
+  const box = state.loudness;
+  if (box.measuring || !(await askFfmpeg())) return renderLoudness();
+  box.measuring = true;
+  try {
+    for (let row; (row = box.rows.find((r) => r.state === 'waiting')); ) {
+      Object.assign(row, { state: 'measuring', percent: null });
+      renderLoudness();
+      try {
+        row.measured = await invoke('loudness_measure', { path: row.path });
+        row.state = 'ready';
+      } catch (error) {
+        Object.assign(row, { state: 'failed', error: String(error) });
+      }
+      await planLoudness();
+    }
+  } finally {
+    box.measuring = false;
+  }
+}
+
+let loudnessPlan = 0;
+let loudnessSave = null;
+
+// Works out the gain of every measured file that is still to be written. A newer run makes an older one stop.
+async function planLoudness() {
+  const run = ++loudnessPlan;
+  const rows = state.loudness.rows.filter((row) => row.state === 'ready');
+  try {
+    const gains = rows.length ? await invoke('loudness_plan', { files: rows.map((row) => ({ path: row.path, measured: row.measured })), options: loudnessOptions() }) : [];
+    if (run !== loudnessPlan) return;
+    rows.forEach((row, i) => (row.gain = gains[i]));
+  } catch (error) {
+    if (run === loudnessPlan) fail(error);
+  }
+  renderLoudness();
+}
+
+// Target, scope or peaks changed: plan anew, and remember the choice shortly after.
+function loudnessChanged() {
+  clearTimeout(loudnessSave);
+  loudnessSave = setTimeout(() => saveSettings(true), 600);
+  planLoudness();
+}
+
+// Whether a row is written when the button is pressed: it changes, or it is copied to the other folder.
+const loudnessOpen = (row) => row.state === 'ready' && row.gain && (row.gain.change || Boolean(state.loudness.output));
+
+// Measures files that sound right and takes their loudness as the target.
+async function targetFromModel() {
+  const box = state.loudness;
+  if (box.busy || box.like || !(await askFfmpeg())) return renderLoudness();
+  try {
+    const picked = await dialog.open({ multiple: true, filters: [{ name: 'FLAC, WAV', extensions: ['flac', 'wav'] }] });
+    if (!picked) return;
+    const paths = await invoke('loudness_find', { paths: Array.isArray(picked) ? picked : [picked] });
+    const measured = [];
+    for (const [i, path] of paths.entries()) {
+      box.like = { n: i + 1, m: paths.length };
+      renderLoudness();
+      try {
+        measured.push(await invoke('loudness_measure', { path }));
+      } catch {
+        // A file that cannot be measured does not count.
+      }
+    }
+    const target = measured.length ? await invoke('loudness_together', { measured }) : null;
+    if (target === null) return toast(t('vol.like_none'), null, true);
+    loudnessOptions().target = Math.min(-5, Math.max(-40, target));
+    toast(t(measured.length === 1 ? 'vol.like_done_1' : 'vol.like_done', { target: level(loudnessOptions().target), n: measured.length }));
+    loudnessChanged();
+  } catch (error) {
+    fail(error);
+  } finally {
+    box.like = null;
+    renderLoudness();
+  }
+}
+
+// Writes the files one after the other, so that each row shows how it went.
+async function applyLoudness() {
+  const box = state.loudness;
+  if (box.busy || box.like) return;
+  const rows = box.rows.filter(loudnessOpen);
+  if (!rows.length) return;
+  box.busy = true;
+  // Files from several folders keep their folder's name in the target.
+  const several = new Set(rows.map((row) => dirName(row.path))).size > 1;
+  // One history entry for the whole batch, so that one click takes it all back.
+  let run = null;
+  for (const row of rows) {
+    Object.assign(row, { state: 'working', percent: null });
+    renderLoudness();
+    try {
+      const result = await invoke('loudness_apply', { path: row.path, measured: row.measured, gain: row.gain, output: box.output, several, run });
+      run = result.run || run;
+      Object.assign(row, { state: 'done', outcome: result.outcome, target: result.target, error: null });
+    } catch (error) {
+      Object.assign(row, { state: 'failed', error: String(error) });
+    }
+  }
+  box.busy = false;
+  box.run = run;
+  renderLoudness();
+  const done = rows.filter((row) => row.state === 'done').length;
+  const failed = rows.length - done;
+  toast(t(failed ? 'vol.toast_partial' : 'vol.toast', { n: done, f: failed }), run, failed > 0);
+}
+
+// The batch was taken back: its files are as they were and can be written again.
+function loudnessUndone(id) {
+  const box = state.loudness;
+  if (!id || id !== box.run) return;
+  box.run = null;
+  for (const row of box.rows) if (row.state === 'done') Object.assign(row, { state: 'ready', outcome: null, target: null });
+  planLoudness();
+}
+
+function loudnessReason(code) {
+  return hasText(`vol.why.${code}`) ? t(`vol.why.${code}`) : code;
+}
+
+function renderLoudness() {
+  const box = state.loudness;
+  const { rows, output, busy } = box;
+  const options = loudnessOptions();
+  const locked = busy || Boolean(box.like);
+  $('vol-missing').hidden = box.tool !== null;
+  $('vol-missing').textContent = t('vol.missing');
+  $('vol-empty').hidden = rows.length > 0;
+  $('vol-table').hidden = rows.length === 0;
+  $('vol-clear').disabled = locked;
+  if (document.activeElement !== $('vol-target')) $('vol-target').value = options.target;
+  $('vol-target').disabled = locked;
+  $('vol-like').disabled = locked || box.tool === null;
+  $('vol-like').textContent = box.like ? t('vol.like_busy', box.like) : t('vol.like');
+  document.querySelectorAll('#vol-scopes .trk-mode').forEach((b) => {
+    b.setAttribute('aria-checked', String(b.dataset.scope === options.scope));
+    b.disabled = locked;
+  });
+  $('vol-scope-help').textContent = t(options.scope === 'file' ? 'vol.scope_file_help' : 'vol.scope_album_help');
+  document.querySelectorAll('#vol-peaks .trk-mode').forEach((b) => {
+    b.setAttribute('aria-checked', String(b.dataset.peaks === options.peaks));
+    b.disabled = locked;
+  });
+  $('vol-peaks-help').textContent = t(options.peaks === 'limit' ? 'vol.peaks_limit_help' : 'vol.peaks_lower_help', { ceiling: level(options.ceiling) });
+  $('vol-replace').setAttribute('aria-checked', String(!output));
+  $('vol-elsewhere').setAttribute('aria-checked', String(Boolean(output)));
+  for (const id of ['vol-replace', 'vol-elsewhere', 'vol-output']) $(id).disabled = locked;
+  $('vol-output').hidden = !output;
+  $('vol-output').textContent = output || '';
+  $('vol-output').title = output ? `${output}\n${t('trk.target_change')}` : '';
+  $('vol-output-help').textContent = t(output ? 'vol.output_folder_help' : 'vol.output_replace_help');
+
+  const open = rows.filter(loudnessOpen).length;
+  const pending = rows.some((row) => row.state === 'waiting' || row.state === 'measuring');
+  $('vol-go').disabled = locked || pending || open === 0;
+  $('vol-go').textContent = open === 0 ? t('vol.go_0') : open === 1 ? t('vol.go_1') : t('vol.go', { n: open });
+  const planned = rows.filter((row) => row.state === 'ready' && row.gain);
+  const held = planned.filter((row) => !row.gain.limiter && row.gain.wanted > row.gain.gain + 0.05).length;
+  const limited = planned.filter((row) => row.gain.limiter).length;
+  $('vol-how').hidden = !held && !limited;
+  $('vol-how').textContent = held ? t('vol.how_held', { n: held, m: planned.length }) : limited ? t('vol.how_limiter', { n: limited, m: planned.length }) : '';
+
+  const body = $('vol-rows');
+  body.replaceChildren();
+  for (const row of rows) {
+    const tr = el('tr', row.state === 'failed' ? 'row-no_match' : '');
+    const name = el('td');
+    name.append(el('div', 'name', baseName(row.path)), el('div', 'sub', dirName(row.path)));
+    tr.append(name);
+
+    const now = el('td');
+    const m = row.measured;
+    if (row.state === 'waiting' && box.tool === null) now.append(el('div', 'reason', t('vol.why.no_ffmpeg')));
+    else if (row.state === 'waiting' || row.state === 'measuring') now.append(el('span', 'sub', row.percent == null ? t('vol.measuring') : t('vol.measuring_n', { n: row.percent })));
+    else if (!m) now.append(el('div', 'reason', loudnessReason(row.error)));
+    else {
+      now.append(el('div', 'name vol-num', m.loudness === null ? t('vol.silent') : `${level(m.loudness)} LUFS`));
+      const bits = [m.peak !== null && t('vol.peak', { n: level(m.peak) }), m.channels].filter(Boolean);
+      now.append(el('div', 'sub', bits.join(' · ')));
+    }
+    tr.append(now);
+
+    const after = el('td');
+    const gain = row.gain;
+    if (row.state === 'working') after.append(el('span', 'sub', row.percent == null ? t('vol.working') : t('vol.writing', { n: row.percent })));
+    else if (row.state === 'done') {
+      after.append(el('div', 'name', t(`vol.done.${row.outcome}`)));
+      if (row.outcome === 'written' && gain) after.append(el('div', 'sub vol-num', m.loudness === null ? gainText(gain.gain) : `${gainText(gain.gain)} → ${level(gain.loudness)} LUFS`));
+    } else if (row.state === 'failed' && m) after.append(el('div', 'reason', loudnessReason(row.error)));
+    else if (row.state === 'ready' && gain === null) after.append(el('span', 'sub', t('vol.silent_left')));
+    else if (row.state === 'ready' && gain) {
+      const short = !gain.limiter && gain.wanted > gain.gain + 0.05;
+      if (gain.change && m.loudness === null) {
+        // A silent piece of an album: it gets the album's gain, there is nothing to measure.
+        after.append(el('div', 'name vol-num', gainText(gain.gain)), el('div', 'sub', t('vol.silent_follows')));
+      } else if (gain.change) {
+        const line = el('div', 'name vol-num');
+        line.append(el('span', 'vol-gain', gainText(gain.gain)), ` → ${level(gain.loudness)} LUFS`);
+        after.append(line, el('div', 'sub', t('vol.peak', { n: level(gain.peak) })));
+        if (gain.limiter) after.append(el('div', 'sub vol-note', t('vol.limiter')));
+        else if (short) after.append(el('div', 'sub vol-note', t('vol.held', { n: gainText(gain.wanted).replace(' dB', '') })));
+      } else if (short) after.append(el('div', 'sub vol-note', t('vol.held_none', { n: gainText(gain.wanted).replace(' dB', '') })));
+      else after.append(el('span', 'sub', t(output ? 'vol.same_copy' : 'vol.same')));
+    }
+    tr.append(after);
     body.append(tr);
   }
 }
@@ -2286,6 +2611,7 @@ async function undo(id) {
     else if (report.lost && report.lost.length) toast(t('toast.undone_lost', { n: report.restored, r: report.lost.length }), null, true);
     else if (report.in_trash && report.in_trash.length) toast(t('toast.undone_trash', { n: report.restored, r: report.in_trash.length }));
     else toast(t('toast.undone', { n: report.restored }));
+    if (!report.failed.length) loudnessUndone(id);
   } catch (error) {
     fail(error);
   }
@@ -2471,7 +2797,9 @@ async function renderHistory() {
     const changes = el('div', 'changes');
     for (const change of entry.changes) {
       const row = el('div', 'change');
-      if (entry.action === 'tracks' && change.from === change.to) {
+      if (entry.action === 'loudness' && change.from === change.to) {
+        row.append(el('b', '', baseName(change.to)), `  ${t(change.replaced ? 'history.tracks_new' : 'history.loudness_lost')}`);
+      } else if (entry.action === 'tracks' && change.from === change.to) {
         row.append(el('b', '', baseName(change.to)), `  ${t(change.replaced ? 'history.tracks_new' : 'history.tracks_edit')}`);
       } else {
         row.append(`${baseName(change.from)}  →  `, el('b', '', baseName(change.to)));

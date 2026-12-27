@@ -6,11 +6,11 @@
 
 Benennt Filme, Serien, Musik, Fotos und beliebige andere Dateien um. Zuerst zeigt Renovo, wie jede Datei heissen würde; geändert wird erst nach deiner Bestätigung, und jede Umbenennung lässt sich zurücknehmen.
 
-Version 1.2, geschrieben in Rust. Desktop-App (Tauri) für Windows, macOS und Linux, dazu das Kommandozeilenwerkzeug `renovo`. Oberfläche auf Deutsch und Englisch. Alle Änderungen: [CHANGELOG.md](CHANGELOG.md).
+Version 1.3, geschrieben in Rust. Desktop-App (Tauri) für Windows, macOS und Linux, dazu das Kommandozeilenwerkzeug `renovo`. Oberfläche auf Deutsch und Englisch. Alle Änderungen: [CHANGELOG.md](CHANGELOG.md).
 
 Bis Version 0.8 hiess die App File Renamer. Einstellungsordner, Verlauf und Update-Quelle bleiben gleich, und eine installierte Kopie aktualisiert sich selbst. Das Kommandozeilenwerkzeug hiess `file-renamer`; dieser Name funktioniert vorerst weiter und verweist auf `renovo`.
 
-## Was Version 1.2 kann
+## Was Version 1.3 kann
 
 | Bereich | Woher die Namen kommen |
 | --- | --- |
@@ -27,7 +27,7 @@ Dazu in allen Bereichen:
 - Umbenennen, Kopieren, Hardlink oder symbolische Verknüpfung, oder nur testen
 - Zielordner und Unterordner über die Vorlage (`/` beginnt einen Ordner)
 - Erkennung belegter und doppelter Namen: überspringen, nummerieren oder ersetzen. Eine ersetzte Datei kommt in den Papierkorb; auf Laufwerken ohne Papierkorb (Netzlaufwerk, USB-Stick) wird nicht ersetzt, ausser eine Einstellung (im Terminal `--no-trash`) erlaubt es: Dann wird die vorhandene Datei dort endgültig gelöscht
-- Verlauf mit Rückgängig für jede Umbenennung und jede Spuränderung, auch nach einem Neustart. Eine Datei, die eine Umbenennung ersetzt oder «Spuren» neu geschrieben hat, kommt aus dem Papierkorb zurück (Windows und Linux)
+- Verlauf mit Rückgängig für jede Umbenennung, jede Spuränderung und jede Lautstärkeänderung, auch nach einem Neustart. Eine Datei, die eine Umbenennung ersetzt oder «Spuren» oder «Lautstärke» neu geschrieben hat, kommt aus dem Papierkorb zurück (Windows und Linux)
 - Untertitel behalten Sprache und Art (`Film.de.srt`, `Film.de.forced.srt`)
 - Titel, Staffel und Jahr aus dem Ordnernamen, wenn sie im Dateinamen fehlen (`Inception (2010)/movie.mkv`, `Dark/Staffel 2/E05.mkv`)
 - Serien ohne `S01E02` im Namen: laufende Nummer (`One Piece - 1071`), Staffel und Folge zusammengeschrieben (`Game of Thrones - 301`) oder Sendedatum (`The.Daily.Show.2024.03.14`)
@@ -45,6 +45,7 @@ Dazu in allen Bereichen:
 - Episodenlisten: Die ganze Liste einer Serie oder die Folgen, die in deinen Dateien fehlen, lassen sich als CSV, JSON, Markdown oder Text speichern (im Terminal: `renovo episodes`).
 - Archive entpacken: Die Ansicht «Entpacken» (im Terminal `renovo extract`) entpackt ZIP, 7z und RAR, auch RAR in mehreren Teilen und Archive mit Passwort. Vorhandene Dateien werden nie überschrieben; auf Wunsch kommt das entpackte Archiv in den Papierkorb. Überwachte Ordner können Ankommendes entpacken und danach umbenennen.
 - Ton- und Untertitelspuren: Die Ansicht «Spuren» (im Terminal `renovo tracks`) ordnet die Spuren vieler MKV-Dateien auf einmal um, entfernt Spuren und setzt Standard, Erzwungen, Sprache und Name. Du richtest die erste Datei ein; alle Dateien mit denselben Spuren folgen, andere bleiben unberührt. Ein Häkchen behält oder entfernt alle Spuren aufs Mal. Oder du speicherst eine Vorlage mit Regeln nach Sprache («Deutsch zuerst, dann Englisch; deutsche Untertitel erzwungen») und wendest sie auf ganze Staffeln an, auch wenn einzelne Folgen andere Spuren haben. Ändern sich nur Markierungen, Sprache oder Name, werden die Dateien an Ort und Stelle angepasst. Ändert sich die Reihenfolge, wird jede Datei neu geschrieben. Du wählst, wohin die Dateien kommen: «Originale ersetzen» legt die alte Datei in den Papierkorb, «In anderen Ordner» lässt die Originale unverändert. Nötig ist [MKVToolNix](https://mkvtoolnix.download/); es wird von selbst gefunden, sonst seinen Ordner in den Einstellungen eintragen.
+- Lautstärke: Die Ansicht «Lautstärke» (im Terminal `renovo loudness`) macht zu leise aufgenommene FLAC- und WAV-Dateien lauter oder zu laute leiser, ohne den Klang anzutasten. Sie misst jede Datei (Lautheit in LUFS nach EBU R 128 und die wahre Spitze) und gibt allen Kanälen einer Datei dieselbe Verstärkung, sodass die Balance in Stereo und Surround (5.1, 7.1) bleibt; Tags, Cover, Bittiefe und Abtastrate bleiben ebenfalls. Du gibst eine Ziel-Lautheit vor oder übernimmst sie von Dateien, die gut klingen. «Pro Album» gibt allen Dateien eines Ordners dieselbe Verstärkung, damit leise und laute Stücke ihr Verhältnis behalten; «Jede Datei einzeln» passt für lose Sammlungen. Lassen die Spitzen zu wenig Platz, hört «Weniger verstärken» auf, bevor etwas übersteuert, und lässt den Klang exakt gleich; «Limiter» verstärkt voll und fängt die wenigen Spitzen ab. Die Dateien werden neu geschrieben: «Originale ersetzen» legt die alte Datei in den Papierkorb, «In anderen Ordner» lässt die Originale unverändert. Nötig ist [FFmpeg](https://ffmpeg.org/download.html) (unter Windows: `winget install Gyan.FFmpeg`); es wird von selbst gefunden, sonst seinen Ordner in den Einstellungen eintragen.
 - Platzhalter erklären sich: Fährst du mit der Maus über einen Platzhalter unter der Namensvorlage, steht dort, wofür er steht
 - Fenster im Vordergrund: Die Nadel neben der Versionsnummer hält Renovo vor allen anderen Fenstern, zum Beispiel während du Dateien aus dem Explorer herüberziehst
 - Updates in den Einstellungen: «Nach Updates suchen» fragt die Release-Seite ab; ein Klick lädt die neue Version, prüft ihre Signatur und startet neu. Auf Wunsch auch Beta-Versionen (siehe [Updates](#updates))
@@ -141,6 +142,19 @@ renovo tracks "D:\Serien" --recursive --preset "Deutsch zuerst"
 ```
 
 Eine Vorlage ordnet nach Sprache statt nach Position und passt deshalb auch zu Dateien, deren Spuren etwas abweichen. Jede Regel lautet `SPRACHE[~NAME]` mit `+default`, `+forced` oder `+drop`: `de` nimmt auch `de-CH` und `ger`, `~forced` nur Spuren, deren Name «forced» enthält, `*~Kommentar+drop` entfernt jede Kommentarspur. Die Spuren kommen in der Reihenfolge der Regeln; `--other-audio` und `--other-subtitles` (`keep` oder `drop`) entscheiden über den Rest. Eine Regel, die nichts findet, wird übersprungen und angezeigt. `presets list` zeigt die gespeicherten Vorlagen, `presets remove NAME` löscht eine. Die App nutzt dieselben Vorlagen (Ansicht «Spuren», «Nach Vorlage»).
+
+```bash
+renovo loudness "E:\Musik\FLAC\Leises Album"
+```
+
+Misst die FLAC- und WAV-Dateien und listet zu jeder Lautheit (LUFS), Spitze (dBFS) und Kanäle auf. Geändert wird nichts.
+
+```bash
+renovo loudness "E:\Musik\FLAC\Leises Album" --target -16 --output "E:\Musik\Lauter"
+renovo loudness "E:\Musik\FLAC" --recursive --like "E:\Musik\FLAC\Album das gut klingt"
+```
+
+Bringt die Dateien auf −16 LUFS oder auf die Lautheit der mit `--like` genannten Dateien und zeigt vor der Rückfrage die Verstärkung jeder Datei. Die Dateien eines Ordners erhalten dieselbe Verstärkung (ein Album); `--each` behandelt jede Datei für sich. Lässt die höchste Spitze nicht die ganze Verstärkung zu, hört sie dort auf und der Klang bleibt unangetastet; `--limit` verstärkt voll und lässt einen Limiter die Spitzen über `--ceiling` (Standard −1 dBFS) abfangen. Ohne `--output` werden die Originale ersetzt und kommen in den Papierkorb. Nötig ist FFmpeg; `renovo config set ffmpeg-path <Ordner>` sagt, wo es liegt, falls es nicht gefunden wird.
 
 ```bash
 renovo undo
