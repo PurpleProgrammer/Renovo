@@ -30,6 +30,8 @@ pub struct Settings {
     /// Closing the window leaves the app running beside the clock, so that
     /// the watched folders are still looked after.
     pub background: bool,
+    /// The window stays in front of all others, also while another one is in use.
+    pub always_on_top: bool,
     /// Ask the release page for a newer version when the app starts.
     pub check_updates: bool,
     /// Offer test versions (pre-releases on GitHub) as updates too.
@@ -95,6 +97,7 @@ impl Default for Settings {
             last_view: String::new(),
             templates: BTreeMap::new(),
             background: false,
+            always_on_top: false,
             check_updates: false,
             beta_updates: false,
             watches: Vec::new(),

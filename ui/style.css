@@ -96,7 +96,15 @@ h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
 .rail-item:hover { color: var(--ink); background: var(--rv-raised); }
 .rail-item[aria-current="page"] { color: var(--rv-accent); background: var(--rv-selected); font-weight: 600; }
 .rail-item:focus-visible { outline-offset: -2px; }
-.rail-foot { padding: 10px 12px 0; font-size: 12px; color: var(--slate); }
+.rail-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 6px 0 12px; font-size: 12px; color: var(--slate); }
+/* Keeps the window in front. Switched on, the pin stands upright and is filled. */
+.pin { display: grid; place-items: center; width: 32px; height: 32px; flex: none; padding: 0; color: var(--slate); background: none; border: 0; border-radius: var(--rv-radius); cursor: pointer; }
+.pin svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transform: rotate(40deg); transition: transform 0.15s; }
+.pin:hover { color: var(--ink); background: var(--rv-raised); }
+.pin:focus-visible { outline-offset: -2px; }
+.pin[aria-pressed="true"] { color: var(--rv-accent); background: var(--rv-selected); }
+.pin[aria-pressed="true"] svg { transform: none; }
+.pin[aria-pressed="true"] .pin-head { fill: currentColor; }
 
 /* Head of a rename view: title, then where the files come from. */
 .view-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 24px 28px 16px; }
