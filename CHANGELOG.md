@@ -5,6 +5,12 @@ full notes, with a German translation, are on the
 [release pages](https://github.com/PurpleProgrammer/Renovo/releases).
 Versions follow [semantic versioning](https://semver.org/).
 
+## 1.3.0 – 2026-12-27
+
+### New
+- **Loudness**: the new view “Loudness” (`renovo loudness`) makes FLAC and WAV files that are too quiet louder, or loud ones quieter, without touching their sound. Every channel of a file gets the same gain, so surround stays balanced; tags, cover and resolution stay. Set a target in LUFS or take it from files that sound right, per album (folder) or per file. When the peaks leave too little room, the gain stops before anything clips, or a limiter holds back the peaks. Needs FFmpeg; its folder can be entered in the settings.
+- **Loudness changes can be undone.** Every batch is one entry in the history: copies in another folder are removed, a replaced original comes back from the recycle bin.
+
 ## 1.2.0 – 2026-12-24
 
 ### New
