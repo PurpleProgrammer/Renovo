@@ -5,6 +5,11 @@ full notes, with a German translation, are on the
 [release pages](https://github.com/PurpleProgrammer/Renovo/releases).
 Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### New
+- **Keep the window in front.** The pin beside the version number, at the foot of the sidebar, keeps Renovo in front of all other windows, also while you work in another one. A second click lets it go. Renovo remembers the choice for the next start.
+
 ## 1.2.0 – 2026-12-24
 
 ### New

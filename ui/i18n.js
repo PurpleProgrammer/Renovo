@@ -13,6 +13,8 @@ const TEXTS = {
     'nav.checksums': 'Prüfsummen',
     'nav.history': 'Verlauf',
     'nav.settings': 'Einstellungen',
+    'pin.label': 'Fenster im Vordergrund halten',
+    'pin.on': 'Das Fenster bleibt im Vordergrund. Klicke, um es wieder freizugeben.',
 
     'rename.template': 'Namensvorlage',
     'rename.source': 'Quelle',
@@ -533,6 +535,8 @@ const TEXTS = {
     'nav.checksums': 'Checksums',
     'nav.history': 'History',
     'nav.settings': 'Settings',
+    'pin.label': 'Keep window in front',
+    'pin.on': 'The window stays in front. Click to let it go behind others again.',
 
     'rename.template': 'Name template',
     'rename.source': 'Source',

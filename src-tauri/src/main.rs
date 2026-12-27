@@ -386,6 +386,18 @@ fn settings_set(settings: Settings, http: State<'_, Http>, app: AppHandle) -> Re
     Ok(())
 }
 
+/// Keeps the window in front of all others, or lets it go behind them again.
+/// Remembered for the next start.
+#[tauri::command]
+fn window_pin(pinned: bool, window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .set_always_on_top(pinned)
+        .map_err(|e| e.to_string())?;
+    let mut settings = settings::load();
+    settings.always_on_top = pinned;
+    settings::save(&settings).map_err(|e| e.to_string())
+}
+
 const TRAY: &str = "main";
 
 /// The entries of the menu at the icon beside the clock.
@@ -762,6 +774,7 @@ fn main() {
             checksum_verify,
             settings_get,
             settings_set,
+            window_pin,
             app_info,
             startup_paths,
             context_menu_get,
@@ -812,9 +825,13 @@ fn main() {
             if let Some(data) = history::portable_home() {
                 window = window.data_directory(data.join("webview"));
             }
-            let background = settings::load().background;
+            let settings = settings::load();
+            let background = settings.background;
             let hidden = background && std::env::args().any(|arg| arg == shell::HIDDEN);
-            window.visible(!hidden).build()?;
+            window
+                .visible(!hidden)
+                .always_on_top(settings.always_on_top)
+                .build()?;
             build_tray(app.handle(), background)?;
             watch_folders(app.handle().clone(), watching_thread, handled_thread);
             Ok(())

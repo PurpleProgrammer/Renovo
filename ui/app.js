@@ -125,6 +125,7 @@ async function start() {
   $('conflict').value = state.settings.on_conflict || 'skip';
 
   bind();
+  renderPin();
   buildRuleMenu();
   show(MODES.includes(state.settings.last_view) ? state.settings.last_view : 'movie');
   if (window.MOCK?.autoload) addPaths(window.MOCK.autoload);
@@ -149,6 +150,7 @@ function dropZone() {
 function bind() {
   bindReport();
   bindWelcome();
+  $('pin').addEventListener('click', togglePin);
   document.querySelectorAll('.rail-item').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
   document.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => pick(b.dataset.pick)));
 
@@ -387,6 +389,7 @@ function bind() {
     renderToolsHelp();
     setLanguage(state.settings.ui_language);
     nameTray();
+    renderPin();
     buildRuleMenu();
     toast(t('toast.saved'));
   });
@@ -398,6 +401,24 @@ async function saveSettings(quiet) {
   } catch (error) {
     if (!quiet) fail(error);
   }
+}
+
+// The pin beside the version: the window stays in front of all others.
+async function togglePin() {
+  const pinned = !state.settings.always_on_top;
+  try {
+    await invoke('window_pin', { pinned });
+    state.settings.always_on_top = pinned;
+  } catch (error) {
+    fail(error);
+  }
+  renderPin();
+}
+
+function renderPin() {
+  const pinned = !!state.settings.always_on_top;
+  $('pin').setAttribute('aria-pressed', String(pinned));
+  $('pin').title = t(pinned ? 'pin.on' : 'pin.label');
 }
 
 // ---------- Views ----------
@@ -2342,6 +2363,7 @@ function bindWelcome() {
   });
   $('welcome').addEventListener('close', () => {
     nameTray();
+    renderPin();
     buildRuleMenu();
     show(state.view);
     offerCrashReport();
