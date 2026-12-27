@@ -50,6 +50,12 @@ pub struct Settings {
     /// The folder MKVToolNix is installed in, for changing the tracks of MKV
     /// files. Empty: looked for on the PATH and where its installer puts it.
     pub mkvtoolnix_path: String,
+    /// The folder FFmpeg is installed in (or the program itself), for changing
+    /// the volume of audio files. Empty: looked for on the PATH and where
+    /// the usual installers put it.
+    pub ffmpeg_path: String,
+    /// Target loudness and how to reach it, as used last.
+    pub loudness: crate::loudness::Options,
     /// Saved arrangements of tracks by language, for many MKV files at once.
     pub track_presets: Vec<crate::track_presets::Preset>,
     /// The introduction at the first start was shown (finished or skipped).
@@ -98,6 +104,8 @@ impl Default for Settings {
             opensubtitles_password: String::new(),
             subtitle_languages: String::new(),
             mkvtoolnix_path: String::new(),
+            ffmpeg_path: String::new(),
+            loudness: crate::loudness::Options::default(),
             welcomed: false,
             track_presets: Vec::new(),
         }

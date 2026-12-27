@@ -10,6 +10,7 @@ pub mod crash;
 pub mod engine;
 pub mod episodes;
 pub mod history;
+pub mod loudness;
 pub mod media;
 pub mod music;
 pub mod parse;

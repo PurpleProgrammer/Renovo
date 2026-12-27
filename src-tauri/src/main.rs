@@ -9,6 +9,7 @@ use file_renamer_core::checksum::{self, Algo, Check, Sum};
 use file_renamer_core::crash;
 use file_renamer_core::engine::{self, Item, Mode, Plan, Request};
 use file_renamer_core::history::{self, Action, ApplyReport, Entry, OnConflict, UndoReport};
+use file_renamer_core::loudness::{self, Ffmpeg, Gain, Measured};
 use file_renamer_core::provider::{CachedHttp, Episode, Http as _, Source, UreqHttp};
 use file_renamer_core::releases;
 use file_renamer_core::settings::{self, Settings};
@@ -351,6 +352,137 @@ async fn tracks_apply_preset(
     .await?
 }
 
+fn loudness_ffmpeg() -> Result<Ffmpeg, String> {
+    Ffmpeg::find(&settings::load().ffmpeg_path).ok_or_else(|| "no_ffmpeg".to_string())
+}
+
+/// Where FFmpeg was found and its version; `None` when it is missing.
+#[tauri::command]
+async fn loudness_tool() -> Result<Option<(PathBuf, String)>, String> {
+    blocking(|| {
+        loudness_ffmpeg().ok().map(|tool| {
+            let version = tool.version().unwrap_or_default();
+            (tool.program, version)
+        })
+    })
+    .await
+}
+
+/// The FLAC and WAV files among the given files and folders.
+#[tauri::command]
+async fn loudness_find(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    blocking(move || loudness::find(&paths, true)).await
+}
+
+#[derive(Clone, Serialize)]
+struct LoudnessProgress {
+    path: PathBuf,
+    percent: u8,
+}
+
+/// Passes the percentages of one file on as `loudness-progress`, each once.
+fn loudness_progress(app: AppHandle, path: PathBuf) -> impl FnMut(u8) {
+    let mut last = None;
+    move |percent| {
+        if last != Some(percent) {
+            last = Some(percent);
+            let _ = app.emit(
+                "loudness-progress",
+                LoudnessProgress {
+                    path: path.clone(),
+                    percent,
+                },
+            );
+        }
+    }
+}
+
+/// Measures loudness and peak of one file.
+#[tauri::command]
+async fn loudness_measure(app: AppHandle, path: PathBuf) -> Result<Measured, String> {
+    blocking(move || {
+        let tool = loudness_ffmpeg()?;
+        loudness::measure(&tool, &path, loudness_progress(app, path.clone()))
+    })
+    .await?
+}
+
+#[derive(serde::Deserialize)]
+struct LoudFile {
+    path: PathBuf,
+    measured: Measured,
+}
+
+/// The gain for each file; `None` for a silent one.
+#[tauri::command]
+fn loudness_plan(files: Vec<LoudFile>, options: loudness::Options) -> Vec<Option<Gain>> {
+    let pairs: Vec<(&std::path::Path, &Measured)> = files
+        .iter()
+        .map(|f| (f.path.as_path(), &f.measured))
+        .collect();
+    loudness::plan(&pairs, options)
+}
+
+/// The loudness of files played one after the other, to take as a target.
+#[tauri::command]
+fn loudness_together(measured: Vec<Measured>) -> Option<f64> {
+    loudness::together(&measured.iter().collect::<Vec<_>>())
+}
+
+/// What changing the volume of one file did. `run` is the history entry of
+/// the batch: the UI passes it back with the next file of the same batch.
+#[derive(Serialize)]
+struct LoudDone {
+    outcome: loudness::Outcome,
+    target: PathBuf,
+    run: Option<String>,
+}
+
+fn note_loudness(run: Option<String>, applied: loudness::Applied) -> LoudDone {
+    let run = match applied.change {
+        Some(change) => history::note_loudness(run.as_deref(), change).ok().or(run),
+        None => run,
+    };
+    LoudDone {
+        outcome: applied.outcome,
+        target: applied.target,
+        run,
+    }
+}
+
+/// Writes one file anew with its gain; reports the percentage as
+/// `loudness-progress`. With `several` the files of the batch lie in more
+/// than one folder and keep their folder's name inside `output`.
+#[tauri::command]
+async fn loudness_apply(
+    app: AppHandle,
+    path: PathBuf,
+    measured: Measured,
+    gain: Gain,
+    output: Option<PathBuf>,
+    several: bool,
+    run: Option<String>,
+) -> Result<LoudDone, String> {
+    blocking(move || {
+        let tool = loudness_ffmpeg()?;
+        let without_trash = settings::load().replace_without_trash;
+        let folder = output
+            .as_deref()
+            .map(|out| loudness::target_folder(out, &path, several));
+        let applied = loudness::apply(
+            &tool,
+            &path,
+            &measured,
+            &gain,
+            folder.as_deref(),
+            without_trash,
+            loudness_progress(app, path.clone()),
+        )?;
+        Ok(note_loudness(run, applied))
+    })
+    .await?
+}
+
 #[tauri::command]
 async fn checksum_compute(files: Vec<PathBuf>, algo: Algo) -> Result<Vec<Sum>, String> {
     blocking(move || checksum::compute_all(&files, algo)).await
@@ -622,6 +754,9 @@ fn crash_about() -> String {
             tools.version().unwrap_or_default()
         ));
     }
+    if let Ok(tool) = loudness_ffmpeg() {
+        text.push_str(&format!("FFmpeg: {}\n", tool.version().unwrap_or_default()));
+    }
     text
 }
 
@@ -640,6 +775,7 @@ fn open_link(name: String) -> Result<(), String> {
         "acoustid" => "https://acoustid.org/new-application",
         "opensubtitles" => "https://www.opensubtitles.com/en/consumers",
         "mkvtoolnix" => "https://mkvtoolnix.download/downloads.html",
+        "ffmpeg" => "https://ffmpeg.org/download.html",
         "project" => "https://github.com/PurpleProgrammer/Renovo",
         _ => return Err("unknown_link".into()),
     };
@@ -784,6 +920,12 @@ fn main() {
             tracks_plan,
             tracks_preset_from,
             tracks_apply_preset,
+            loudness_tool,
+            loudness_find,
+            loudness_measure,
+            loudness_plan,
+            loudness_together,
+            loudness_apply,
             update_check,
             update_install,
             open_releases,
@@ -850,6 +992,18 @@ mod tests {
         let done = note_tracks(Some("20261220-1".into()), applied);
         assert_eq!(done.outcome, Outcome::Unchanged);
         assert_eq!(done.run.as_deref(), Some("20261220-1"));
+    }
+
+    #[test]
+    fn a_file_that_needed_no_gain_keeps_the_batch() {
+        let applied = loudness::Applied {
+            outcome: loudness::Outcome::Unchanged,
+            target: PathBuf::from("a.flac"),
+            change: None,
+        };
+        let done = note_loudness(Some("20261227-1".into()), applied);
+        assert_eq!(done.outcome, loudness::Outcome::Unchanged);
+        assert_eq!(done.run.as_deref(), Some("20261227-1"));
     }
 
     #[test]

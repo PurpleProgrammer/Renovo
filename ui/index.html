@@ -29,6 +29,7 @@
         <button class="rail-item" data-view="subtitles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM5 12h5M14 12h5M5 16h14"/></svg><span data-i18n="nav.subtitles"></span></button>
         <button class="rail-item" data-view="archives"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v13H2zM2 4h20v4H2zM10 12h4"/></svg><span data-i18n="nav.archives"></span></button>
         <button class="rail-item" data-view="tracks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18M7 4v4M16 10v4M10 16v4"/></svg><span data-i18n="nav.tracks"></span></button>
+        <button class="rail-item" data-view="loudness"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg><span data-i18n="nav.loudness"></span></button>
         <button class="rail-item" data-view="checksums"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3L6 21M18 3l-3 18M3 9h18M2 15h18"/></svg><span data-i18n="nav.checksums"></span></button>
       </div>
       <div class="rail-group rail-manage" role="group" aria-labelledby="nav-manage">
@@ -254,6 +255,52 @@
         </div>
       </section>
 
+      <section class="view page" id="view-loudness" hidden>
+        <header class="page-head">
+          <h1 data-i18n="vol.title"></h1>
+          <p data-i18n="vol.lead"></p>
+        </header>
+        <p class="trk-missing" id="vol-missing" hidden></p>
+        <div class="toolbar">
+          <button class="btn" id="vol-files" data-i18n="pick.files"></button>
+          <button class="btn" id="vol-folder" data-i18n="pick.folder"></button>
+          <span class="spacer"></span>
+          <button class="btn quiet" id="vol-clear" data-i18n="pick.clear"></button>
+          <button class="btn primary" id="vol-go" disabled></button>
+        </div>
+        <div class="vol-target">
+          <label for="vol-target" data-i18n="vol.target"></label>
+          <input type="number" id="vol-target" step="0.5" min="-40" max="-5" inputmode="decimal">
+          <span class="vol-unit">LUFS</span>
+          <button class="btn small" type="button" id="vol-like" data-i18n="vol.like"></button>
+          <span class="help" id="vol-target-help" data-i18n="vol.target_help"></span>
+        </div>
+        <div class="trk-modes" id="vol-scopes" role="radiogroup" data-i18n-aria="vol.scopes">
+          <button class="trk-mode" type="button" role="radio" data-scope="album" data-i18n="vol.scope_album"></button>
+          <button class="trk-mode" type="button" role="radio" data-scope="file" data-i18n="vol.scope_file"></button>
+          <span class="help" id="vol-scope-help"></span>
+        </div>
+        <div class="trk-modes" id="vol-peaks" role="radiogroup" data-i18n-aria="vol.peaks">
+          <button class="trk-mode" type="button" role="radio" data-peaks="lower" data-i18n="vol.peaks_lower"></button>
+          <button class="trk-mode" type="button" role="radio" data-peaks="limit" data-i18n="vol.peaks_limit"></button>
+          <span class="help" id="vol-peaks-help"></span>
+        </div>
+        <div class="trk-modes" id="vol-targets" role="radiogroup" data-i18n-aria="trk.targets">
+          <button class="trk-mode" type="button" role="radio" id="vol-replace" data-i18n="trk.target_replace"></button>
+          <button class="trk-mode" type="button" role="radio" id="vol-elsewhere" data-i18n="trk.target_folder"></button>
+          <button class="btn" type="button" id="vol-output" hidden></button>
+          <span class="help" id="vol-output-help"></span>
+        </div>
+        <p class="vol-how" id="vol-how" aria-live="polite" hidden></p>
+        <div class="table-wrap" id="drop-loudness">
+          <p class="note" id="vol-empty" data-i18n="vol.empty"></p>
+          <table class="names" id="vol-table" hidden>
+            <thead><tr><th data-i18n="col.file"></th><th data-i18n="vol.col_now"></th><th data-i18n="vol.col_new"></th></tr></thead>
+            <tbody id="vol-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="view page" id="view-checksums" hidden>
         <header class="page-head">
           <h1 data-i18n="sums.title"></h1>
@@ -357,6 +404,11 @@
               <label for="set-mkvtoolnix" data-i18n="settings.mkvtoolnix"></label>
               <input id="set-mkvtoolnix" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.mkvtoolnix_ph">
               <p class="help" id="set-mkvtoolnix-help"></p>
+            </div>
+            <div class="field">
+              <label for="set-ffmpeg" data-i18n="settings.ffmpeg"></label>
+              <input id="set-ffmpeg" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.mkvtoolnix_ph">
+              <p class="help" id="set-ffmpeg-help"></p>
             </div>
           </fieldset>
           <fieldset class="set-group">
