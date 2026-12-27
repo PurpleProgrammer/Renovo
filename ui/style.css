@@ -398,7 +398,18 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .trk-others select { height: 32px; font-size: 13px; }
 #trk-preset-edit > .help { margin: 10px 0 4px; max-width: 90ch; font-size: 12.5px; }
 .trk-missing-rule { color: var(--warn); }
-#trk-output { height: 36px; max-width: 420px; margin-left: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Loudness: the target, then what each file is and what it becomes. */
+.vol-target { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 28px 16px; }
+.vol-target label { font-weight: 500; }
+.vol-target input[type="number"] { width: 92px; height: 36px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.vol-unit { color: var(--slate); font-size: 13px; margin-right: 8px; }
+#vol-target-help, #vol-scope-help, #vol-peaks-help, #vol-output-help { margin-left: 14px; }
+.vol-how { margin: 0 28px 16px; max-width: 90ch; color: var(--warn); font-weight: 500; font-size: 13.5px; }
+.vol-num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vol-gain { background: var(--rv-caution); color: var(--marker); padding: 0 4px; border-radius: 3px; }
+.vol-note { color: var(--warn); }
+#trk-output, #vol-output { height: 36px; max-width: 420px; margin-left: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-tracks .table-wrap { min-height: 160px; }
 #trk-after { padding-top: 12px; }
 
@@ -459,7 +470,8 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
   .table-wrap { margin: 0 12px; min-height: 320px; }
   .list-head { padding: 0 12px 8px; }
   .rules { margin: 0 12px 10px; }
-  .trk-panel, .trk-missing, .trk-modes { margin-left: 12px; margin-right: 12px; }
+  .trk-panel, .trk-missing, .trk-modes, .vol-target, .vol-how { margin-left: 12px; margin-right: 12px; }
+  #vol-target-help, #vol-scope-help, #vol-peaks-help, #vol-output-help { margin: 6px 0 0; flex-basis: 100%; }
   .trk-rule-cols { grid-template-columns: 1fr; }
   .trk-rule { grid-template-columns: 22px 64px 1fr auto; }
   .trk-rule .trk-flags { grid-column: 2 / 4; }

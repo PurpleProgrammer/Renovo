@@ -170,7 +170,7 @@ fn default_places() -> Vec<PathBuf> {
 }
 
 /// A command that opens no console window on Windows.
-fn command(program: &Path) -> Command {
+pub(crate) fn command(program: &Path) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(program);
     #[cfg(windows)]
