@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod place;
 mod shell;
 
 use file_renamer_core::archive;
@@ -889,6 +890,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
+            place::on_event(window.app_handle(), event);
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if settings::load().background {
                     api.prevent_close();
@@ -970,10 +972,17 @@ fn main() {
             let settings = settings::load();
             let background = settings.background;
             let hidden = background && std::env::args().any(|arg| arg == shell::HIDDEN);
-            window
-                .visible(!hidden)
+            // Built out of sight and shown once it is back where it was, so
+            // that it does not jump.
+            let window = window
+                .visible(false)
                 .always_on_top(settings.always_on_top)
                 .build()?;
+            let _ = place::restore(&window);
+            place::follow(app.handle());
+            if !hidden {
+                window.show()?;
+            }
             build_tray(app.handle(), background)?;
             watch_folders(app.handle().clone(), watching_thread, handled_thread);
             Ok(())

@@ -5,6 +5,11 @@ full notes, with a German translation, are on the
 [release pages](https://github.com/PurpleProgrammer/Renovo/releases).
 Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### New
+- **Renovo remembers its window.** It opens where you last left it, in the same size, and maximized if it was. If that screen is no longer connected, the system chooses the place.
+
 ## 1.3.0 – 2026-12-27
 
 ### New
