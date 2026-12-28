@@ -6,11 +6,11 @@
 
 Benennt Filme, Serien, Musik, Fotos und beliebige andere Dateien um. Zuerst zeigt Renovo, wie jede Datei heissen würde; geändert wird erst nach deiner Bestätigung, und jede Umbenennung lässt sich zurücknehmen.
 
-Version 1.3, geschrieben in Rust. Desktop-App (Tauri) für Windows, macOS und Linux, dazu das Kommandozeilenwerkzeug `renovo`. Oberfläche auf Deutsch und Englisch. Alle Änderungen: [CHANGELOG.md](CHANGELOG.md).
+Version 1.4, geschrieben in Rust. Desktop-App (Tauri) für Windows, macOS und Linux, dazu das Kommandozeilenwerkzeug `renovo`. Oberfläche auf Deutsch und Englisch. Alle Änderungen: [CHANGELOG.md](CHANGELOG.md).
 
 Bis Version 0.8 hiess die App File Renamer. Einstellungsordner, Verlauf und Update-Quelle bleiben gleich, und eine installierte Kopie aktualisiert sich selbst. Das Kommandozeilenwerkzeug hiess `file-renamer`; dieser Name funktioniert vorerst weiter und verweist auf `renovo`.
 
-## Was Version 1.3 kann
+## Was Version 1.4 kann
 
 | Bereich | Woher die Namen kommen |
 | --- | --- |
@@ -48,6 +48,7 @@ Dazu in allen Bereichen:
 - Lautstärke: Die Ansicht «Lautstärke» (im Terminal `renovo loudness`) macht zu leise aufgenommene FLAC- und WAV-Dateien lauter oder zu laute leiser, ohne den Klang anzutasten. Sie misst jede Datei (Lautheit in LUFS nach EBU R 128 und die wahre Spitze) und gibt allen Kanälen einer Datei dieselbe Verstärkung, sodass die Balance in Stereo und Surround (5.1, 7.1) bleibt; Tags, Cover, Bittiefe und Abtastrate bleiben ebenfalls. Du gibst eine Ziel-Lautheit vor oder übernimmst sie von Dateien, die gut klingen. «Pro Album» gibt allen Dateien eines Ordners dieselbe Verstärkung, damit leise und laute Stücke ihr Verhältnis behalten; «Jede Datei einzeln» passt für lose Sammlungen. Lassen die Spitzen zu wenig Platz, hört «Weniger verstärken» auf, bevor etwas übersteuert, und lässt den Klang exakt gleich; «Limiter» verstärkt voll und fängt die wenigen Spitzen ab. Die Dateien werden neu geschrieben: «Originale ersetzen» legt die alte Datei in den Papierkorb, «In anderen Ordner» lässt die Originale unverändert. Nötig ist [FFmpeg](https://ffmpeg.org/download.html) (unter Windows: `winget install Gyan.FFmpeg`); es wird von selbst gefunden, sonst seinen Ordner in den Einstellungen eintragen.
 - Platzhalter erklären sich: Fährst du mit der Maus über einen Platzhalter unter der Namensvorlage, steht dort, wofür er steht
 - Fenster im Vordergrund: Die Nadel neben der Versionsnummer hält Renovo vor allen anderen Fenstern, zum Beispiel während du Dateien aus dem Explorer herüberziehst
+- Renovo öffnet sich dort, wo du das Fenster zuletzt hattest, und in derselben Grösse
 - Updates in den Einstellungen: «Nach Updates suchen» fragt die Release-Seite ab; ein Klick lädt die neue Version, prüft ihre Signatur und startet neu. Auf Wunsch auch Beta-Versionen (siehe [Updates](#updates))
 - Bricht ein Durchgang ab, bleibt das bereits Umbenannte im Verlauf und lässt sich rückgängig machen
 - Eine kurze Einführung beim ersten Start fragt nach den Schlüsseln und sucht MKVToolNix; alles steht auch in den Einstellungen
