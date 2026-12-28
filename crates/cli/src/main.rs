@@ -7,7 +7,7 @@ use file_renamer_core::checksum::{self, Algo, Verdict};
 use file_renamer_core::engine::{self, Group, Item, Mode, Request, Status};
 use file_renamer_core::episodes::{self, ListFormat};
 use file_renamer_core::history::{self, Action, OnConflict};
-use file_renamer_core::loudness::{self, Ffmpeg, Measured, Peaks, Scope};
+use file_renamer_core::loudness::{self, Ffmpeg, Measured, Method, Peaks, Scope};
 use file_renamer_core::provider::{Lookup, Source, UreqHttp};
 use file_renamer_core::rules::{CaseMode, Position, Rule};
 use file_renamer_core::settings;
@@ -197,8 +197,13 @@ struct LoudnessArgs {
     /// Apply the full gain and let a limiter hold back the peaks that would
     /// go too high. Default: the gain is lowered until the highest peak fits,
     /// which leaves the sound exactly as it was.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tags")]
     limit: bool,
+    /// Leave the sound untouched and note the gain in the ReplayGain tags of
+    /// the FLAC files. The player then plays them louder or quieter, if it
+    /// supports ReplayGain.
+    #[arg(long)]
+    tags: bool,
     /// The highest peak allowed afterwards, in dBFS.
     #[arg(long, value_name = "DBFS", default_value_t = -1.0, allow_hyphen_values = true)]
     ceiling: f64,
@@ -1694,6 +1699,8 @@ fn explain_loudness(reason: &str) -> String {
         "no_audio" => "holds no sound".into(),
         "not_lossless" => "not a lossless FLAC or WAV file, left alone".into(),
         "silent" => "silent, left alone".into(),
+        "tags_flac_only" => "ReplayGain tags only go into FLAC files, left alone".into(),
+        "damaged" => "damaged: parts of it cannot be read and would be missing; the original stays".into(),
         "target_exists" => "a file of this name already exists in the target folder".into(),
         "no_trash" => "the drive has no recycle bin, the original stays (allow with --no-trash)".into(),
         other => other.to_string(),
@@ -1790,15 +1797,32 @@ fn change_loudness(args: LoudnessArgs) -> Result<ExitCode, String> {
             Peaks::Lower
         },
         ceiling: args.ceiling,
+        method: if args.tags {
+            Method::Tags
+        } else {
+            Method::Sound
+        },
     }
     .checked();
     let pairs: Vec<(&Path, &Measured)> = measured.iter().map(|(p, m)| (p.as_path(), m)).collect();
     let gains = loudness::plan(&pairs, options);
-    println!("\nTo {:.1} LUFS:", options.target);
+    let how = if args.tags {
+        ", by ReplayGain tags"
+    } else {
+        ""
+    };
+    println!("\nTo {:.1} LUFS{how}:", options.target);
     let (mut held, mut limited) = (false, false);
     for ((path, _), gain) in measured.iter().zip(&gains) {
         match gain {
-            None => println!("  {}: {}", name(path), explain_loudness("silent")),
+            None => {
+                let why = if args.tags && !loudness::takes_tags(path) {
+                    "tags_flac_only"
+                } else {
+                    "silent"
+                };
+                println!("  {}: {}", name(path), explain_loudness(why))
+            }
             Some(g) if !g.change => {
                 println!("  {:>+7.1} dB   stays as it is   {}", 0.0, name(path))
             }
@@ -1823,8 +1847,13 @@ fn change_loudness(args: LoudnessArgs) -> Result<ExitCode, String> {
         }
     }
     if held {
+        let limit = if args.tags {
+            ""
+        } else {
+            " With --limit a limiter holds back the peaks and the target is reached."
+        };
         println!(
-            "\nThe highest peak leaves no room for the whole gain; the sound stays untouched. With --limit a limiter holds back the peaks and the target is reached."
+            "\nThe highest peak leaves no room for the whole gain; the sound stays untouched.{limit}"
         );
     }
     if limited {
@@ -1844,7 +1873,11 @@ fn change_loudness(args: LoudnessArgs) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     if !args.yes {
-        eprint!("\nWrite {open} files anew? [y/N] ");
+        if args.tags {
+            eprint!("\nTag {open} files? [y/N] ");
+        } else {
+            eprint!("\nWrite {open} files anew? [y/N] ");
+        }
         let mut answer = String::new();
         std::io::stdin()
             .read_line(&mut answer)
@@ -1882,6 +1915,7 @@ fn change_loudness(args: LoudnessArgs) -> Result<ExitCode, String> {
         match result {
             Ok(applied) => {
                 let what = match applied.outcome {
+                    loudness::Outcome::Written if args.tags => "tagged",
                     loudness::Outcome::Written => "written anew",
                     loudness::Outcome::Copied => "already so, copied",
                     loudness::Outcome::Unchanged => "already so",
