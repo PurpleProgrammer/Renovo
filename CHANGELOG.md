@@ -5,7 +5,7 @@ full notes, with a German translation, are on the
 [release pages](https://github.com/PurpleProgrammer/Renovo/releases).
 Versions follow [semantic versioning](https://semver.org/).
 
-## 1.5.0 – not released yet
+## 1.5.0 – 2026-12-28
 
 ### New
 - **ReplayGain tags instead of new sound.** In “Loudness”, “ReplayGain tags only” (`renovo loudness --tags`) leaves the sound of FLAC files bit for bit as it is and notes the gain for your target in their tags. Players that support ReplayGain apply it; the files keep their size. All other tags and pictures stay untouched.
