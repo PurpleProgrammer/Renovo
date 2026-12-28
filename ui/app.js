@@ -331,6 +331,13 @@ function bind() {
       loudnessChanged();
     }),
   );
+  document.querySelectorAll('#vol-methods .trk-mode').forEach((button) =>
+    button.addEventListener('click', () => {
+      if (state.loudness.busy) return;
+      loudnessOptions().method = button.dataset.method;
+      loudnessChanged();
+    }),
+  );
   document.querySelectorAll('#vol-peaks .trk-mode').forEach((button) =>
     button.addEventListener('click', () => {
       if (state.loudness.busy) return;
@@ -1439,7 +1446,7 @@ function renderTracks() {
 
 // ---------- Loudness ----------
 
-const loudnessOptions = () => (state.settings.loudness ||= { target: -18, scope: 'album', peaks: 'lower', ceiling: -1 });
+const loudnessOptions = () => (state.settings.loudness ||= { target: -18, scope: 'album', peaks: 'lower', ceiling: -1, method: 'sound' });
 // One decimal and a real minus sign; a gain also says plus.
 const level = (n) => n.toFixed(1).replace('-', '−');
 const gainText = (n) => `${n > 0 ? '+' : ''}${level(n)} dB`;
@@ -1584,7 +1591,8 @@ async function applyLoudness() {
   renderLoudness();
   const done = rows.filter((row) => row.state === 'done').length;
   const failed = rows.length - done;
-  toast(t(failed ? 'vol.toast_partial' : 'vol.toast', { n: done, f: failed }), run, failed > 0);
+  const text = loudnessOptions().method === 'tags' ? 'vol.toast_tags' : 'vol.toast';
+  toast(t(failed ? `${text}_partial` : text, { n: done, f: failed }), run, failed > 0);
 }
 
 // The batch was taken back: its files are as they were and can be written again.
@@ -1619,6 +1627,14 @@ function renderLoudness() {
     b.disabled = locked;
   });
   $('vol-scope-help').textContent = t(options.scope === 'file' ? 'vol.scope_file_help' : 'vol.scope_album_help');
+  // Tags cannot hold back single peaks, so there is nothing to choose then.
+  const tags = options.method === 'tags';
+  document.querySelectorAll('#vol-methods .trk-mode').forEach((b) => {
+    b.setAttribute('aria-checked', String(b.dataset.method === (options.method || 'sound')));
+    b.disabled = locked;
+  });
+  $('vol-method-help').textContent = t(tags ? 'vol.method_tags_help' : 'vol.method_sound_help');
+  $('vol-peaks').hidden = tags;
   document.querySelectorAll('#vol-peaks .trk-mode').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.peaks === options.peaks));
     b.disabled = locked;
@@ -1635,12 +1651,13 @@ function renderLoudness() {
   const open = rows.filter(loudnessOpen).length;
   const pending = rows.some((row) => row.state === 'waiting' || row.state === 'measuring');
   $('vol-go').disabled = locked || pending || open === 0;
-  $('vol-go').textContent = open === 0 ? t('vol.go_0') : open === 1 ? t('vol.go_1') : t('vol.go', { n: open });
+  const go = tags ? 'vol.tag' : 'vol.go';
+  $('vol-go').textContent = open === 0 ? t(`${go}_0`) : open === 1 ? t(`${go}_1`) : t(go, { n: open });
   const planned = rows.filter((row) => row.state === 'ready' && row.gain);
   const held = planned.filter((row) => !row.gain.limiter && row.gain.wanted > row.gain.gain + 0.05).length;
   const limited = planned.filter((row) => row.gain.limiter).length;
   $('vol-how').hidden = !held && !limited;
-  $('vol-how').textContent = held ? t('vol.how_held', { n: held, m: planned.length }) : limited ? t('vol.how_limiter', { n: limited, m: planned.length }) : '';
+  $('vol-how').textContent = held ? t(tags ? 'vol.how_held_tags' : 'vol.how_held', { n: held, m: planned.length }) : limited ? t('vol.how_limiter', { n: limited, m: planned.length }) : '';
 
   const body = $('vol-rows');
   body.replaceChildren();
@@ -1666,10 +1683,10 @@ function renderLoudness() {
     const gain = row.gain;
     if (row.state === 'working') after.append(el('span', 'sub', row.percent == null ? t('vol.working') : t('vol.writing', { n: row.percent })));
     else if (row.state === 'done') {
-      after.append(el('div', 'name', t(`vol.done.${row.outcome}`)));
+      after.append(el('div', 'name', t(gain && gain.tags && row.outcome === 'written' ? 'vol.done.tagged' : `vol.done.${row.outcome}`)));
       if (row.outcome === 'written' && gain) after.append(el('div', 'sub vol-num', m.loudness === null ? gainText(gain.gain) : `${gainText(gain.gain)} → ${level(gain.loudness)} LUFS`));
     } else if (row.state === 'failed' && m) after.append(el('div', 'reason', loudnessReason(row.error)));
-    else if (row.state === 'ready' && gain === null) after.append(el('span', 'sub', t('vol.silent_left')));
+    else if (row.state === 'ready' && gain === null) after.append(el('span', 'sub', t(m.loudness === null ? 'vol.silent_left' : 'vol.why.tags_flac_only')));
     else if (row.state === 'ready' && gain) {
       const short = !gain.limiter && gain.wanted > gain.gain + 0.05;
       if (gain.change && m.loudness === null) {

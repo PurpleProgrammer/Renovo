@@ -262,7 +262,9 @@
     loudness_together: (a) => together(a.measured),
     // A rough copy of the core's plan, enough to look at.
     loudness_plan: (a) => {
-      const { target, scope, peaks, ceiling } = a.options;
+      const { target, scope, ceiling, method } = a.options;
+      const tags = method === 'tags';
+      const peaks = tags ? 'lower' : a.options.peaks;
       const key = (f, i) => (scope === 'album' ? f.path.slice(0, f.path.lastIndexOf('/')) : i);
       return a.files.map((file, i) => {
         const group = a.files.filter((f, j) => key(f, j) === key(file, i)).map((f) => f.measured);
@@ -272,11 +274,11 @@
         const room = ceiling - Math.max(...group.map((m) => m.peak ?? -Infinity));
         const limiter = peaks === 'limit' && wanted > 0 && wanted > room;
         let gain = peaks === 'lower' && wanted > 0 ? Math.max(0, Math.floor(Math.min(wanted, room) * 10 + 1e-9) / 10) : wanted;
-        const change = Math.abs(gain) >= 0.1;
+        const change = tags || Math.abs(gain) >= 0.1;
         if (!change) gain = 0;
         const own = file.measured;
         const peak = own.peak === null ? -99 : own.peak + gain;
-        return { gain, wanted, limiter: limiter && change, loudness: round((own.loudness ?? -70) + gain), peak: round(limiter ? Math.min(peak, ceiling) : peak), ceiling, change };
+        return { gain, wanted, limiter: limiter && change, loudness: round((own.loudness ?? -70) + gain), peak: round(limiter ? Math.min(peak, ceiling) : peak), ceiling, change, ...(tags && { tags: { track_gain: gain, track_peak: own.peak, album_gain: gain, album_peak: own.peak } }) };
       });
     },
     loudness_apply: (a) =>

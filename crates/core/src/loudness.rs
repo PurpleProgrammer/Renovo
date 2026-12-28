@@ -7,6 +7,9 @@
 //! gain is worked out for the whole batch ([`plan`]), then each file is
 //! written anew with that gain ([`apply`]).
 //!
+//! With [`Method::Tags`] the sound is left alone: the gain is only noted in
+//! the ReplayGain tags of a FLAC file, and the player applies it.
+//!
 //! Only lossless files are handled (FLAC and WAV): they are decoded and
 //! encoded again without loss. A lossy file would lose quality each time.
 
@@ -25,6 +28,9 @@ pub const LOUDNESS_EXT: &[&str] = &["flac", "wav"];
 const SMALLEST_GAIN: f64 = 0.1;
 /// Below this FFmpeg found nothing to measure: the file is silent.
 const SILENCE: f64 = -69.9;
+/// Seconds a new file may be shorter than the original before it counts as
+/// cut. FFmpeg states times to the hundredth.
+const LOST: f64 = 0.03;
 
 /// Where FFmpeg is installed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -163,6 +169,18 @@ pub enum Peaks {
     Limit,
 }
 
+/// How a file gets its gain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// The sound is written anew with the gain; every player plays it so.
+    #[default]
+    Sound,
+    /// The gain is noted in ReplayGain tags and the sound stays bit for bit
+    /// what it was. Only for FLAC, and only heard in a player that reads them.
+    Tags,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -172,6 +190,7 @@ pub struct Options {
     pub peaks: Peaks,
     /// The highest peak allowed afterwards, in dBFS.
     pub ceiling: f64,
+    pub method: Method,
 }
 
 impl Default for Options {
@@ -181,6 +200,7 @@ impl Default for Options {
             scope: Scope::Album,
             peaks: Peaks::Lower,
             ceiling: -1.0,
+            method: Method::Sound,
         }
     }
 }
@@ -220,6 +240,20 @@ pub struct Gain {
     pub ceiling: f64,
     /// Whether the file changes at all.
     pub change: bool,
+    /// The values for the ReplayGain tags; only with [`Method::Tags`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<ReplayGain>,
+}
+
+/// What the ReplayGain tags of a file say. A player set to “album” uses the
+/// album's values, one set to “track” those of the file. Gains in dB, peaks
+/// in dBFS; a silent file has no peak.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ReplayGain {
+    pub track_gain: f64,
+    pub track_peak: Option<f64>,
+    pub album_gain: f64,
+    pub album_peak: Option<f64>,
 }
 
 fn down(value: f64) -> f64 {
@@ -245,12 +279,46 @@ pub fn together(files: &[&Measured]) -> Option<f64> {
     (time > 0.0).then(|| round(10.0 * (energy / time).log10()))
 }
 
+/// The gain that brings something of this loudness and peak to the target:
+/// what it would take, what is applied, and whether a limiter has to help.
+fn fitting(loudness: f64, peak: f64, options: &Options) -> (f64, f64, bool) {
+    let wanted = round(options.target - loudness);
+    let room = options.ceiling - peak;
+    let (gain, limiter) = match options.peaks {
+        // Never the other way: a file that is to get louder and has no
+        // room left stays as it is.
+        Peaks::Lower if wanted > 0.0 => (down(wanted.min(room)).max(0.0), false),
+        Peaks::Limit if wanted > room => (wanted, wanted > 0.0),
+        _ => (wanted, false),
+    };
+    let gain = if gain.abs() >= SMALLEST_GAIN {
+        gain
+    } else {
+        0.0
+    };
+    (wanted, gain, limiter)
+}
+
+/// Whether the gain can be noted in tags of this file.
+pub fn takes_tags(path: &Path) -> bool {
+    crate::media::extension(path) == "flac"
+}
+
 /// Works out the gain for each file. With [`Scope::Album`] the files of one
-/// folder share a gain. A silent file, or a folder of them, gets `None`.
+/// folder share a gain. A silent file, or a folder of them, gets `None`; so
+/// does a file that cannot take tags when tags are asked for.
 pub fn plan(files: &[(&Path, &Measured)], options: Options) -> Vec<Option<Gain>> {
-    let options = options.checked();
+    let mut options = options.checked();
+    let tagging = options.method == Method::Tags;
+    if tagging {
+        // Tags cannot hold back single peaks.
+        options.peaks = Peaks::Lower;
+    }
     let mut groups: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
     for (index, (path, _)) in files.iter().enumerate() {
+        if tagging && !takes_tags(path) {
+            continue;
+        }
         let key = match options.scope {
             Scope::Album => path.parent().map(PathBuf::from).unwrap_or_default(),
             Scope::File => PathBuf::from(index.to_string()),
@@ -267,19 +335,20 @@ pub fn plan(files: &[(&Path, &Measured)], options: Options) -> Vec<Option<Gain>>
             .iter()
             .filter_map(|m| m.peak)
             .fold(f64::NEG_INFINITY, f64::max);
-        let wanted = round(options.target - loudness);
-        let room = options.ceiling - peak;
-        let (gain, limiter) = match options.peaks {
-            // Never the other way: a file that is to get louder and has no
-            // room left stays as it is.
-            Peaks::Lower if wanted > 0.0 => (down(wanted.min(room)).max(0.0), false),
-            Peaks::Limit if wanted > room => (wanted, wanted > 0.0),
-            _ => (wanted, false),
-        };
-        let change = gain.abs() >= SMALLEST_GAIN;
-        let gain = if change { gain } else { 0.0 };
+        let (wanted, gain, limiter) = fitting(loudness, peak, &options);
+        let change = tagging || gain != 0.0;
         for &index in members {
             let own = files[index].1;
+            let tags = tagging.then(|| ReplayGain {
+                // A silent piece follows its album in either setting.
+                track_gain: match (own.loudness, own.peak) {
+                    (Some(loudness), Some(peak)) => fitting(loudness, peak, &options).1,
+                    _ => gain,
+                },
+                track_peak: own.peak,
+                album_gain: gain,
+                album_peak: Some(peak).filter(|p| p.is_finite()),
+            });
             let after = own.peak.map(|p| p + gain).unwrap_or(f64::NEG_INFINITY);
             gains[index] = Some(Gain {
                 gain,
@@ -294,6 +363,7 @@ pub fn plan(files: &[(&Path, &Measured)], options: Options) -> Vec<Option<Gain>>
                 .max(-99.0),
                 ceiling: options.ceiling,
                 change,
+                tags,
             });
         }
     }
@@ -348,6 +418,13 @@ fn seconds(text: &str) -> Option<f64> {
     Some(total)
 }
 
+/// The playing time from the line `Duration: 00:03:21.45, start: ...`.
+fn duration(log: &str) -> Option<f64> {
+    log.lines()
+        .find_map(|l| l.trim().strip_prefix("Duration: "))
+        .and_then(|rest| seconds(rest.split(',').next()?))
+}
+
 /// Codec, sample format and channels from a line such as
 /// `Stream #0:0: Audio: flac, 48000 Hz, 5.1, s32 (24 bit)`.
 fn parse_stream(line: &str) -> Option<(String, String, String)> {
@@ -380,11 +457,7 @@ fn parse_measurement(log: &str) -> Result<Measured, String> {
         .filter(|l| l.trim_start().starts_with("Stream #"))
         .find_map(parse_stream)
         .ok_or("no_audio")?;
-    let seconds = input
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Duration: "))
-        .and_then(|rest| seconds(rest.split(',').next()?))
-        .unwrap_or(0.0);
+    let seconds = duration(input).unwrap_or(0.0);
     let summary = log
         .rsplit("Summary:")
         .next()
@@ -599,6 +672,45 @@ fn write_args(
     Ok(args)
 }
 
+/// The ReplayGain tags for a file, as players expect them written.
+fn replay_gain_tags(values: &ReplayGain) -> Vec<(&'static str, String)> {
+    let gain = |db: f64| format!("{db:+.2} dB");
+    // The peak is a share of full scale here, not dB.
+    let peak = |dbfs: f64| format!("{:.6}", 10f64.powf(dbfs / 20.0));
+    let mut tags = vec![("REPLAYGAIN_TRACK_GAIN", gain(values.track_gain))];
+    tags.extend(
+        values
+            .track_peak
+            .map(|p| ("REPLAYGAIN_TRACK_PEAK", peak(p))),
+    );
+    tags.push(("REPLAYGAIN_ALBUM_GAIN", gain(values.album_gain)));
+    tags.extend(
+        values
+            .album_peak
+            .map(|p| ("REPLAYGAIN_ALBUM_PEAK", peak(p))),
+    );
+    tags
+}
+
+/// How long FFmpeg says a file plays, in seconds.
+fn playing_time(tool: &Ffmpeg, path: &Path) -> Option<f64> {
+    // Without an output FFmpeg only describes the file, and calls that an error.
+    let output = command(&tool.program)
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    duration(&String::from_utf8_lossy(&output.stderr))
+}
+
+/// Whether nothing got lost on the way. FFmpeg leaves out what it cannot
+/// read of a damaged file and still reports success.
+fn complete(tool: &Ffmpeg, written: &Path, measured: &Measured) -> bool {
+    measured.seconds <= 0.0
+        || playing_time(tool, written).is_some_and(|s| s > measured.seconds - LOST)
+}
+
 /// The file FFmpeg writes to before it takes its place.
 fn work_file(target: &Path) -> PathBuf {
     let stem = target.file_stem().unwrap_or_default().to_string_lossy();
@@ -612,7 +724,36 @@ fn is_work_file(path: &Path) -> bool {
         .is_some_and(|s| s.ends_with(".loudness-part"))
 }
 
-/// Writes one file anew with its gain.
+/// Has FFmpeg write the sound anew with the gain, and checks that all of it
+/// arrived.
+fn write_sound(
+    tool: &Ffmpeg,
+    path: &Path,
+    part: &Path,
+    measured: &Measured,
+    gain: &Gain,
+    mut progress: impl FnMut(u8),
+) -> Result<(), String> {
+    let args = write_args(path, part, measured, gain, true)?;
+    match run(tool, &args, measured.seconds, &mut progress) {
+        // An FFmpeg before 5.1 does not know how to make up for the
+        // limiter's delay; the few milliseconds are then left in.
+        Err(e) if gain.limiter && e.contains("latency") => {
+            let args = write_args(path, part, measured, gain, false)?;
+            run(tool, &args, measured.seconds, &mut progress)?;
+        }
+        other => {
+            other?;
+        }
+    }
+    if complete(tool, part, measured) {
+        Ok(())
+    } else {
+        Err("damaged".into())
+    }
+}
+
+/// Writes one file anew with its gain, or with the tags that state it.
 ///
 /// With `folder` the result goes there under the same name and the original
 /// stays; a file without a change is copied, so that the folder is complete.
@@ -623,8 +764,9 @@ fn is_work_file(path: &Path) -> bool {
 ///
 /// `progress` hears the percentage while the file is written.
 ///
-/// Fails with a code: `target_exists`, `not_lossless`, `no_trash`, or what
-/// FFmpeg says.
+/// Fails with a code: `target_exists`, `not_lossless`, `no_trash`,
+/// `tags_flac_only`, `damaged` (parts of the original cannot be read, so the
+/// new file would be shorter), or what FFmpeg says.
 pub fn apply(
     tool: &Ffmpeg,
     path: &Path,
@@ -674,17 +816,16 @@ pub fn apply(
     if part.exists() {
         std::fs::remove_file(&part).map_err(|e| e.to_string())?;
     }
-    let written = write_args(path, &part, measured, gain, true).and_then(|args| {
-        match run(tool, &args, measured.seconds, &mut progress) {
-            // An FFmpeg before 5.1 does not know how to make up for the
-            // limiter's delay; the few milliseconds are then left in.
-            Err(e) if gain.limiter && e.contains("latency") => {
-                let args = write_args(path, &part, measured, gain, false)?;
-                run(tool, &args, measured.seconds, &mut progress)
-            }
-            other => other,
+    let written = if let Some(values) = &gain.tags {
+        let tags = replay_gain_tags(values);
+        if takes_tags(path) {
+            crate::flac_tags::write(path, &part, STALE_TAGS, &tags, &mut progress)
+        } else {
+            Err("tags_flac_only".into())
         }
-    });
+    } else {
+        write_sound(tool, path, &part, measured, gain, &mut progress)
+    };
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -742,6 +883,7 @@ mod tests {
             scope,
             peaks,
             ceiling: -1.0,
+            method: Method::Sound,
         }
     }
 
@@ -907,6 +1049,62 @@ Output #0, null, to 'pipe:':
         assert_eq!(gains[1].as_ref().unwrap().gain, 4.0);
     }
 
+    fn tagging(target: f64, scope: Scope) -> Options {
+        Options {
+            method: Method::Tags,
+            ..options(target, scope, Peaks::Limit)
+        }
+    }
+
+    #[test]
+    fn tags_state_the_gain_of_the_album_and_of_the_file() {
+        let (a, b, gap) = (measured(-18.0, -4.5), measured(-22.0, -12.0), silent());
+        let files = [
+            (Path::new("/m/a.flac"), &a),
+            (Path::new("/m/b.flac"), &b),
+            (Path::new("/m/gap.flac"), &gap),
+            // Has no place for the tags and does not count.
+            (Path::new("/m/c.wav"), &a),
+        ];
+        let gains = plan(&files, tagging(-14.0, Scope::Album));
+        assert_eq!(gains[3], None);
+        let of = |i: usize| gains[i].as_ref().unwrap();
+        // Held back by the peak of the first file; tags know no limiter.
+        assert_eq!((of(0).gain, of(0).wanted, of(0).limiter), (3.5, 5.6, false));
+        let tags = |i: usize| of(i).tags.unwrap();
+        assert_eq!((tags(0).album_gain, tags(0).track_gain), (3.5, 3.5));
+        assert_eq!((tags(1).album_gain, tags(1).track_gain), (3.5, 8.0));
+        assert_eq!((tags(2).album_gain, tags(2).track_gain), (3.5, 3.5));
+        assert_eq!(tags(1).album_peak, Some(-4.5));
+        assert_eq!(tags(1).track_peak, Some(-12.0));
+        assert_eq!(tags(2).track_peak, None);
+
+        // On its own, a file says the same in both settings of the player.
+        let gains = plan(&files, tagging(-14.0, Scope::File));
+        let own = gains[1].as_ref().unwrap().tags.unwrap();
+        assert_eq!((own.album_gain, own.track_gain), (8.0, 8.0));
+    }
+
+    #[test]
+    fn a_file_that_is_right_already_gets_its_tags_too() {
+        let a = measured(-18.0, -6.0);
+        let gains = plan(
+            &[(Path::new("/m/a.flac"), &a)],
+            tagging(-18.0, Scope::Album),
+        );
+        let gain = gains[0].as_ref().unwrap();
+        assert_eq!((gain.gain, gain.change), (0.0, true));
+        assert_eq!(
+            replay_gain_tags(&gain.tags.unwrap()),
+            [
+                ("REPLAYGAIN_TRACK_GAIN", "+0.00 dB".to_string()),
+                ("REPLAYGAIN_TRACK_PEAK", "0.501187".to_string()),
+                ("REPLAYGAIN_ALBUM_GAIN", "+0.00 dB".to_string()),
+                ("REPLAYGAIN_ALBUM_PEAK", "0.501187".to_string()),
+            ]
+        );
+    }
+
     #[test]
     fn played_together_long_files_count_more() {
         let mut long = measured(-10.0, -1.0);
@@ -928,6 +1126,7 @@ Output #0, null, to 'pipe:':
             peak: -1.0,
             ceiling: -1.0,
             change: true,
+            tags: None,
         };
         assert_eq!(filter(&gain, true), "volume=2.5dB");
         gain.gain = -3.0;

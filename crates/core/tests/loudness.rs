@@ -1,7 +1,7 @@
 //! Runs FFmpeg for real. Skipped where it is not installed.
 
 use file_renamer_core::history;
-use file_renamer_core::loudness::{self, Ffmpeg, Options, Outcome, Peaks, Scope};
+use file_renamer_core::loudness::{self, Ffmpeg, Method, Options, Outcome, Peaks, Scope};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -46,6 +46,7 @@ fn options(target: f64, peaks: Peaks) -> Options {
         scope: Scope::Album,
         peaks,
         ceiling: -1.0,
+        method: Method::Sound,
     }
 }
 
@@ -290,4 +291,71 @@ fn a_wav_file_keeps_its_bit_depth() {
     let after = loudness::measure(&tool, &done.target, |_| {}).unwrap();
     assert_eq!(after.codec, "pcm_s24le");
     assert!((after.loudness.unwrap() - gain.loudness).abs() <= 0.2);
+}
+
+/// The sound as FFmpeg decodes it, as a checksum.
+fn sound(tool: &Ffmpeg, path: &Path) -> String {
+    let output = Command::new(&tool.program)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a", "-f", "md5", "-"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn tags_leave_the_sound_alone() {
+    let Some(tool) = tool() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let file = sample(&tool, dir.path(), "a.flac", -24);
+    let before = loudness::measure(&tool, &file, |_| {}).unwrap();
+    let options = Options {
+        method: Method::Tags,
+        ..options(before.loudness.unwrap() + 3.2, Peaks::Lower)
+    };
+    let gain = loudness::plan(&[(file.as_path(), &before)], options)[0]
+        .clone()
+        .unwrap();
+    let done = loudness::apply(&tool, &file, &before, &gain, Some(&out), false, |_| {}).unwrap();
+    assert_eq!(done.outcome, Outcome::Written);
+    assert_eq!(sound(&tool, &done.target), sound(&tool, &file));
+    let tags = tags(&done.target);
+    assert!(tags.iter().any(|(_, v)| v == "Noise"), "{tags:?}");
+    assert_eq!(
+        tags.iter().filter(|(_, v)| v == "+3.20 dB").count(),
+        2,
+        "for the album and for the file: {tags:?}"
+    );
+    assert!(!tags.iter().any(|(_, v)| v == "+3.00 dB"), "{tags:?}");
+    let (old, new) = (file.metadata().unwrap(), done.target.metadata().unwrap());
+    assert!(new.len().abs_diff(old.len()) < 200);
+}
+
+/// FFmpeg reports success for a file it could read only in part. The original
+/// must then stay where it is.
+#[test]
+fn a_damaged_file_is_not_replaced_by_a_shorter_one() {
+    let Some(tool) = tool() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let file = sample(&tool, dir.path(), "a.flac", -24);
+    let whole = std::fs::read(&file).unwrap();
+    let mut hole = whole.clone();
+    let middle = hole.len() / 2;
+    hole[middle..middle + 3000].fill(0);
+    for damaged in [whole[..middle].to_vec(), hole] {
+        std::fs::write(&file, &damaged).unwrap();
+        let before = loudness::measure(&tool, &file, |_| {}).unwrap();
+        let gains = loudness::plan(
+            &[(file.as_path(), &before)],
+            options(before.loudness.unwrap() + 3.0, Peaks::Lower),
+        );
+        let gain = gains[0].clone().unwrap();
+        let done = loudness::apply(&tool, &file, &before, &gain, None, false, |_| {});
+        assert_eq!(done.unwrap_err(), "damaged");
+        assert_eq!(std::fs::read(&file).unwrap(), damaged);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }
