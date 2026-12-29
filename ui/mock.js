@@ -65,7 +65,39 @@
       { folder: 'D:\\Downloads\\Serien', mode: 'series', output: null, action: 'move', enabled: true },
     ],
   };
+  // Two albums in 5.1 that are too quiet: [name, loudness, peak, seconds].
+  const music = '/Musik/FLAC';
+  const quiet = {
+    [`${music}/Nordlicht (5.1)`]: [
+      ['01 Aufbruch.flac', -20.0, -6.7, 148], ['02 Küstenlinie.flac', -21.8, -4.4, 163], ['03 Heimweh.flac', -21.0, -9.0, 195],
+      ['04 Sturmnacht.flac', -21.8, -6.5, 181], ['05 Leuchtfeuer.flac', -20.4, -7.4, 144], ['06 Stille.flac', null, null, 12],
+      ['07 Rückweg.flac', -20.2, -3.5, 228],
+    ],
+    [`${music}/Kammerton (5.1)`]: [['01 Auftakt.flac', -27.4, -14.1, 201], ['02 Fuge.flac', -29.0, -15.8, 254], ['03 Ausklang.flac', -25.9, -12.6, 176]],
+  };
+  const measuredAs = (path) => {
+    const folder = path.slice(0, path.lastIndexOf('/'));
+    const [, loudness, peak, seconds] = (quiet[folder] || []).find((f) => path.endsWith(f[0])) || [null, -16.2, -1.4, 200];
+    return { loudness, peak, seconds, codec: 'flac', sample_format: 's32', channels: path.includes('5.1') ? '5.1' : 'stereo' };
+  };
+  const together = (list) => {
+    const heard = list.filter((m) => m.loudness !== null);
+    const time = heard.reduce((n, m) => n + m.seconds, 0);
+    return time ? Math.round(100 * Math.log10(heard.reduce((n, m) => n + m.seconds * 10 ** (m.loudness / 10), 0) / time)) / 10 : null;
+  };
+  const round = (n) => Math.round(n * 10) / 10;
+
   const history = [
+    {
+      id: '20261226-183000-410',
+      time: '2026-12-26 18:30:00',
+      action: 'loudness',
+      undone: false,
+      changes: [
+        { from: `${music}/Live 1994/01 Intro.flac`, to: `${music}/Live 1994/01 Intro.flac`, replaced: true },
+        { from: `${music}/Live 1994/02 Hafen.flac`, to: `${music}/Live 1994/02 Hafen.flac`, replaced: true },
+      ],
+    },
     {
       id: '20261219-211000-300',
       time: '2026-12-19 21:10:00',
@@ -157,6 +189,7 @@
 
   const commands = {
     settings_get: () => structuredClone(settings),
+    window_pin: () => null,
     settings_set: (a) => Object.assign(settings, a.settings),
     app_info: () => ({ version: '0.9.0', home: 'C:\\Users\\Du\\AppData\\Roaming\\File Renamer' }),
     startup_paths: () => [],
@@ -223,6 +256,38 @@
       return { layout, missing, changes, remux };
     },
     tracks_preset_from: (a) => ({ name: a.name, audio: [{ language: 'de', contains: '', default: true, forced: false, drop: false }, { language: 'en', contains: '', default: false, forced: false, drop: false }], subtitles: [{ language: 'de', contains: 'Forced', default: false, forced: true, drop: false }, { language: 'de', contains: '', default: false, forced: false, drop: false }], other_audio: 'keep', other_subtitles: 'drop' }),
+    loudness_tool: () => (params.has('noffmpeg') ? null : ['C:\\Users\\Du\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe', 'ffmpeg version 8.0']),
+    loudness_find: (a) => (a.paths[0] === 'demo' ? Object.entries(quiet).flatMap(([folder, files]) => files.map((f) => `${folder}/${f[0]}`)) : a.paths),
+    loudness_measure: (a) => new Promise((resolve) => setTimeout(() => resolve(measuredAs(a.path)), 120)),
+    loudness_together: (a) => together(a.measured),
+    // A rough copy of the core's plan, enough to look at.
+    loudness_plan: (a) => {
+      const { target, scope, ceiling, method } = a.options;
+      const tags = method === 'tags';
+      const peaks = tags ? 'lower' : a.options.peaks;
+      const key = (f, i) => (scope === 'album' ? f.path.slice(0, f.path.lastIndexOf('/')) : i);
+      return a.files.map((file, i) => {
+        const group = a.files.filter((f, j) => key(f, j) === key(file, i)).map((f) => f.measured);
+        const loudness = together(group);
+        if (loudness === null) return null;
+        const wanted = round(target - loudness);
+        const room = ceiling - Math.max(...group.map((m) => m.peak ?? -Infinity));
+        const limiter = peaks === 'limit' && wanted > 0 && wanted > room;
+        let gain = peaks === 'lower' && wanted > 0 ? Math.max(0, Math.floor(Math.min(wanted, room) * 10 + 1e-9) / 10) : wanted;
+        const change = tags || Math.abs(gain) >= 0.1;
+        if (!change) gain = 0;
+        const own = file.measured;
+        const peak = own.peak === null ? -99 : own.peak + gain;
+        return { gain, wanted, limiter: limiter && change, loudness: round((own.loudness ?? -70) + gain), peak: round(limiter ? Math.min(peak, ceiling) : peak), ceiling, change, ...(tags && { tags: { track_gain: gain, track_peak: own.peak, album_gain: gain, album_peak: own.peak } }) };
+      });
+    },
+    loudness_apply: (a) =>
+      new Promise((resolve, reject) =>
+        setTimeout(() => {
+          if (a.path.endsWith('Fuge.flac') && a.output) return reject('target_exists');
+          resolve({ outcome: a.gain.change ? 'written' : 'copied', target: a.output ? `${a.output}/${a.path.split('/').pop()}` : a.path, run: 'mock-loudness' });
+        }, 300),
+      ),
     archives_find: () => [`${dir}/Dark.S01E05.part1.rar`, `${dir}/Musik.zip`, `${dir}/Geheim.7z`],
     archive_extract: (a) =>
       new Promise((resolve, reject) =>

@@ -5,6 +5,40 @@ full notes, with a German translation, are on the
 [release pages](https://github.com/PurpleProgrammer/Renovo/releases).
 Versions follow [semantic versioning](https://semver.org/).
 
+## 1.5.0 – 2026-12-28
+
+### New
+- **ReplayGain tags instead of new sound.** In “Loudness”, “ReplayGain tags only” (`renovo loudness --tags`) leaves the sound of FLAC files bit for bit as it is and notes the gain for your target in their tags. Players that support ReplayGain apply it; the files keep their size. All other tags and pictures stay untouched.
+
+### Fixed
+- **A damaged file is no longer replaced by a shorter one.** When parts of an original cannot be read, “Loudness” now says so and leaves it where it is.
+
+## 1.4.0 – 2026-12-28
+
+### New
+- **Renovo remembers its window.** It opens where you last left it, in the same size, and maximized if it was. If that screen is no longer connected, the system chooses the place.
+
+## 1.3.0 – 2026-12-27
+
+### New
+- **Loudness**: the new view “Loudness” (`renovo loudness`) makes FLAC and WAV files that are too quiet louder, or loud ones quieter, without touching their sound. Every channel of a file gets the same gain, so surround stays balanced; tags, cover and resolution stay. Set a target in LUFS or take it from files that sound right, per album (folder) or per file. When the peaks leave too little room, the gain stops before anything clips, or a limiter holds back the peaks. Needs FFmpeg; its folder can be entered in the settings.
+- **Loudness changes can be undone.** Every batch is one entry in the history: copies in another folder are removed, a replaced original comes back from the recycle bin.
+- **Keep the window in front.** The pin beside the version number, at the foot of the sidebar, keeps Renovo in front of all other windows, also while you work in another one. A second click lets it go. Renovo remembers the choice for the next start.
+
+## 1.2.0 – 2026-12-24
+
+### New
+- **Keep or remove all tracks at once.** In “Tracks”, a checkbox above the list switches every track on or off, and shows how many are kept.
+
+## 1.1.0 – 2026-12-22
+
+### Changed
+- **“Tracks” shows where the files go.** “Replace originals” or “To another folder” is now a visible choice, with the full path of the folder. Before, the target folder was hidden behind a line of text that did not look like a button.
+
+### Fixed
+- Cancelling the folder dialog in “Tracks” keeps the target folder instead of going back to replacing the originals.
+- A copy that fails halfway, for example on a full drive, no longer stays in the target folder.
+
 ## 1.0.1 – 2026-12-22
 
 ### Fixed

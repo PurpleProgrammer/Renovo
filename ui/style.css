@@ -96,7 +96,15 @@ h2 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
 .rail-item:hover { color: var(--ink); background: var(--rv-raised); }
 .rail-item[aria-current="page"] { color: var(--rv-accent); background: var(--rv-selected); font-weight: 600; }
 .rail-item:focus-visible { outline-offset: -2px; }
-.rail-foot { padding: 10px 12px 0; font-size: 12px; color: var(--slate); }
+.rail-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 6px 0 12px; font-size: 12px; color: var(--slate); }
+/* Keeps the window in front. Switched on, the pin stands upright and is filled. */
+.pin { display: grid; place-items: center; width: 32px; height: 32px; flex: none; padding: 0; color: var(--slate); background: none; border: 0; border-radius: var(--rv-radius); cursor: pointer; }
+.pin svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; transform: rotate(40deg); transition: transform 0.15s; }
+.pin:hover { color: var(--ink); background: var(--rv-raised); }
+.pin:focus-visible { outline-offset: -2px; }
+.pin[aria-pressed="true"] { color: var(--rv-accent); background: var(--rv-selected); }
+.pin[aria-pressed="true"] svg { transform: none; }
+.pin[aria-pressed="true"] .pin-head { fill: currentColor; }
 
 /* Head of a rename view: title, then where the files come from. */
 .view-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 24px 28px 16px; }
@@ -335,7 +343,10 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .trk-head h2 { overflow-wrap: anywhere; font-size: 16px; font-family: var(--mono); font-weight: 500; }
 .trk-save-preset { margin-left: auto; align-self: center; }
 .trk-head .warn { color: var(--warn); font-weight: 500; }
-.trk-list { list-style: none; margin: 8px 0 0; padding: 0; }
+/* Above the list: one box for all tracks, in line with the boxes below it. */
+.trk-all { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 7px 0 7px 120px; }
+.trk-all .trk-kind { cursor: pointer; }
+.trk-list { list-style: none; margin: 0; padding: 0; }
 .trk-item {
   display: grid; grid-template-columns: 44px 56px minmax(150px, 1.1fr) 84px minmax(120px, 1.4fr) 190px;
   gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line-soft);
@@ -370,7 +381,7 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .trk-mode:hover { color: var(--ink); }
 .trk-mode[aria-checked="true"] { color: var(--rv-accent); background: var(--rv-selected); border-color: var(--rv-accent); font-weight: 600; }
 .trk-mode:disabled { cursor: default; }
-#trk-mode-help { margin-left: 14px; }
+#trk-mode-help, #trk-target-help { margin-left: 14px; }
 .trk-preset-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .trk-preset-bar .spacer { flex: 1; }
 .trk-preset-bar select { height: 34px; min-width: 200px; font-weight: 600; }
@@ -395,7 +406,18 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .trk-others select { height: 32px; font-size: 13px; }
 #trk-preset-edit > .help { margin: 10px 0 4px; max-width: 90ch; font-size: 12.5px; }
 .trk-missing-rule { color: var(--warn); }
-#trk-output { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Loudness: the target, then what each file is and what it becomes. */
+.vol-target { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 28px 16px; }
+.vol-target label { font-weight: 500; }
+.vol-target input[type="number"] { width: 92px; height: 36px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.vol-unit { color: var(--slate); font-size: 13px; margin-right: 8px; }
+#vol-target-help, #vol-scope-help, #vol-method-help, #vol-peaks-help, #vol-output-help { margin-left: 14px; }
+.vol-how { margin: 0 28px 16px; max-width: 90ch; color: var(--warn); font-weight: 500; font-size: 13.5px; }
+.vol-num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vol-gain { background: var(--rv-caution); color: var(--marker); padding: 0 4px; border-radius: 3px; }
+.vol-note { color: var(--warn); }
+#trk-output, #vol-output { height: 36px; max-width: 420px; margin-left: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #view-tracks .table-wrap { min-height: 160px; }
 #trk-after { padding-top: 12px; }
 
@@ -456,7 +478,8 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
   .table-wrap { margin: 0 12px; min-height: 320px; }
   .list-head { padding: 0 12px 8px; }
   .rules { margin: 0 12px 10px; }
-  .trk-panel, .trk-missing, .trk-modes { margin-left: 12px; margin-right: 12px; }
+  .trk-panel, .trk-missing, .trk-modes, .vol-target, .vol-how { margin-left: 12px; margin-right: 12px; }
+  #vol-target-help, #vol-scope-help, #vol-method-help, #vol-peaks-help, #vol-output-help { margin: 6px 0 0; flex-basis: 100%; }
   .trk-rule-cols { grid-template-columns: 1fr; }
   .trk-rule { grid-template-columns: 22px 64px 1fr auto; }
   .trk-rule .trk-flags { grid-column: 2 / 4; }

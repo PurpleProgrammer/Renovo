@@ -29,6 +29,7 @@
         <button class="rail-item" data-view="subtitles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM5 12h5M14 12h5M5 16h14"/></svg><span data-i18n="nav.subtitles"></span></button>
         <button class="rail-item" data-view="archives"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v13H2zM2 4h20v4H2zM10 12h4"/></svg><span data-i18n="nav.archives"></span></button>
         <button class="rail-item" data-view="tracks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18M7 4v4M16 10v4M10 16v4"/></svg><span data-i18n="nav.tracks"></span></button>
+        <button class="rail-item" data-view="loudness"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg><span data-i18n="nav.loudness"></span></button>
         <button class="rail-item" data-view="checksums"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3L6 21M18 3l-3 18M3 9h18M2 15h18"/></svg><span data-i18n="nav.checksums"></span></button>
       </div>
       <div class="rail-group rail-manage" role="group" aria-labelledby="nav-manage">
@@ -37,7 +38,10 @@
         <button class="rail-item" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l9 5v10l-9 5-9-5V7zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg><span data-i18n="nav.settings"></span></button>
       </div>
       </div>
-      <div class="rail-foot" id="version"></div>
+      <div class="rail-foot">
+        <span id="version"></span>
+        <button class="pin" id="pin" type="button" aria-pressed="false" data-i18n-aria="pin.label"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-head" d="M8 3h8l-1 7 3 4H6l3-4z"/><path d="M12 14v7"/></svg></button>
+      </div>
     </nav>
 
     <main class="stage">
@@ -195,7 +199,6 @@
         <div class="toolbar">
           <button class="btn" id="trk-files" data-i18n="pick.files"></button>
           <button class="btn" id="trk-folder" data-i18n="pick.folder"></button>
-          <button class="btn quiet" id="trk-output" title=""></button>
           <span class="spacer"></span>
           <button class="btn quiet" id="trk-reset" data-i18n="trk.reset" hidden></button>
           <button class="btn quiet" id="trk-clear" data-i18n="pick.clear"></button>
@@ -205,6 +208,12 @@
           <button class="trk-mode" type="button" role="radio" data-mode="hand" data-i18n="trk.mode_hand"></button>
           <button class="trk-mode" type="button" role="radio" data-mode="preset" data-i18n="trk.mode_preset"></button>
           <span class="help" id="trk-mode-help"></span>
+        </div>
+        <div class="trk-modes" id="trk-targets" role="radiogroup" data-i18n-aria="trk.targets">
+          <button class="trk-mode" type="button" role="radio" id="trk-replace" data-i18n="trk.target_replace"></button>
+          <button class="trk-mode" type="button" role="radio" id="trk-elsewhere" data-i18n="trk.target_folder"></button>
+          <button class="btn" type="button" id="trk-output" hidden></button>
+          <span class="help" id="trk-target-help"></span>
         </div>
         <div class="trk-panel trk-presets" id="trk-presets" hidden>
           <div class="trk-preset-bar">
@@ -231,6 +240,10 @@
             <span class="help" id="trk-how"></span>
             <button class="btn small trk-save-preset" type="button" id="trk-save-preset" data-i18n="trk.save_preset"></button>
           </div>
+          <div class="trk-all">
+            <label class="trk-kind"><input type="checkbox" id="trk-all"><span data-i18n="trk.all"></span></label>
+            <span class="sub" id="trk-all-count"></span>
+          </div>
           <ol class="trk-list" id="trk-list"></ol>
         </div>
         <div class="table-wrap" id="drop-tracks">
@@ -242,6 +255,57 @@
         </div>
         <div class="toolbar" id="trk-after" hidden>
           <button class="btn" id="trk-rename"></button>
+        </div>
+      </section>
+
+      <section class="view page" id="view-loudness" hidden>
+        <header class="page-head">
+          <h1 data-i18n="vol.title"></h1>
+          <p data-i18n="vol.lead"></p>
+        </header>
+        <p class="trk-missing" id="vol-missing" hidden></p>
+        <div class="toolbar">
+          <button class="btn" id="vol-files" data-i18n="pick.files"></button>
+          <button class="btn" id="vol-folder" data-i18n="pick.folder"></button>
+          <span class="spacer"></span>
+          <button class="btn quiet" id="vol-clear" data-i18n="pick.clear"></button>
+          <button class="btn primary" id="vol-go" disabled></button>
+        </div>
+        <div class="vol-target">
+          <label for="vol-target" data-i18n="vol.target"></label>
+          <input type="number" id="vol-target" step="0.5" min="-40" max="-5" inputmode="decimal">
+          <span class="vol-unit">LUFS</span>
+          <button class="btn small" type="button" id="vol-like" data-i18n="vol.like"></button>
+          <span class="help" id="vol-target-help" data-i18n="vol.target_help"></span>
+        </div>
+        <div class="trk-modes" id="vol-scopes" role="radiogroup" data-i18n-aria="vol.scopes">
+          <button class="trk-mode" type="button" role="radio" data-scope="album" data-i18n="vol.scope_album"></button>
+          <button class="trk-mode" type="button" role="radio" data-scope="file" data-i18n="vol.scope_file"></button>
+          <span class="help" id="vol-scope-help"></span>
+        </div>
+        <div class="trk-modes" id="vol-methods" role="radiogroup" data-i18n-aria="vol.methods">
+          <button class="trk-mode" type="button" role="radio" data-method="sound" data-i18n="vol.method_sound"></button>
+          <button class="trk-mode" type="button" role="radio" data-method="tags" data-i18n="vol.method_tags"></button>
+          <span class="help" id="vol-method-help"></span>
+        </div>
+        <div class="trk-modes" id="vol-peaks" role="radiogroup" data-i18n-aria="vol.peaks">
+          <button class="trk-mode" type="button" role="radio" data-peaks="lower" data-i18n="vol.peaks_lower"></button>
+          <button class="trk-mode" type="button" role="radio" data-peaks="limit" data-i18n="vol.peaks_limit"></button>
+          <span class="help" id="vol-peaks-help"></span>
+        </div>
+        <div class="trk-modes" id="vol-targets" role="radiogroup" data-i18n-aria="trk.targets">
+          <button class="trk-mode" type="button" role="radio" id="vol-replace" data-i18n="trk.target_replace"></button>
+          <button class="trk-mode" type="button" role="radio" id="vol-elsewhere" data-i18n="trk.target_folder"></button>
+          <button class="btn" type="button" id="vol-output" hidden></button>
+          <span class="help" id="vol-output-help"></span>
+        </div>
+        <p class="vol-how" id="vol-how" aria-live="polite" hidden></p>
+        <div class="table-wrap" id="drop-loudness">
+          <p class="note" id="vol-empty" data-i18n="vol.empty"></p>
+          <table class="names" id="vol-table" hidden>
+            <thead><tr><th data-i18n="col.file"></th><th data-i18n="vol.col_now"></th><th data-i18n="vol.col_new"></th></tr></thead>
+            <tbody id="vol-rows"></tbody>
+          </table>
         </div>
       </section>
 
@@ -348,6 +412,11 @@
               <label for="set-mkvtoolnix" data-i18n="settings.mkvtoolnix"></label>
               <input id="set-mkvtoolnix" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.mkvtoolnix_ph">
               <p class="help" id="set-mkvtoolnix-help"></p>
+            </div>
+            <div class="field">
+              <label for="set-ffmpeg" data-i18n="settings.ffmpeg"></label>
+              <input id="set-ffmpeg" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.mkvtoolnix_ph">
+              <p class="help" id="set-ffmpeg-help"></p>
             </div>
           </fieldset>
           <fieldset class="set-group">

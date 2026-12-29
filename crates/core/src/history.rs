@@ -22,6 +22,9 @@ pub enum Action {
     /// The tracks of MKV files were changed (see [`crate::tracks`]); only
     /// found in the history, never chosen for a rename.
     Tracks,
+    /// Audio files were written anew with another volume (see
+    /// [`crate::loudness`]); only found in the history.
+    Loudness,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -550,7 +553,7 @@ fn apply_one(
             Action::Hardlink => fs::hard_link(from, &to),
             Action::Symlink => symlink(from, &to),
             Action::Test => Ok(()),
-            Action::Tracks => Err(std::io::Error::other("not_a_rename")),
+            Action::Tracks | Action::Loudness => Err(std::io::Error::other("not_a_rename")),
         }
     })();
     match result {
@@ -652,6 +655,14 @@ fn undo_in(home: &Path, id: Option<&str>) -> Result<UndoReport, Error> {
                     Ok(())
                 }
                 Action::Tracks => undo_tracks(change),
+                // Without a recycle bin the original was deleted for good.
+                Action::Loudness => undo_written(change).unwrap_or_else(|| {
+                    Err(std::io::Error::other(if change.lost {
+                        "original_deleted"
+                    } else {
+                        "nothing_recorded"
+                    }))
+                }),
                 Action::Test => Ok(()),
             }
         })();
@@ -671,7 +682,10 @@ fn undo_in(home: &Path, id: Option<&str>) -> Result<UndoReport, Error> {
                 report.restored += 1;
                 if change.replaced
                     && !back_from_trash
-                    && !matches!(entry.action, Action::Test | Action::Tracks)
+                    && !matches!(
+                        entry.action,
+                        Action::Test | Action::Tracks | Action::Loudness
+                    )
                 {
                     report.in_trash.push(change.to.clone());
                 }
@@ -690,24 +704,37 @@ fn undo_in(home: &Path, id: Option<&str>) -> Result<UndoReport, Error> {
     Ok(report)
 }
 
-/// Takes back what was done to the tracks of one file.
-fn undo_tracks(change: &Change) -> std::io::Result<()> {
+/// Takes back a file that was written anew: its copy in another folder is
+/// removed, or the original comes back from the recycle bin. `None` when the
+/// file was changed in place instead.
+fn undo_written(change: &Change) -> Option<std::io::Result<()>> {
     use std::io::Error as IoError;
     // Written to another folder: the original was never touched.
     if !same_ignoring_case(&change.from, &change.to) {
-        fs::remove_file(&change.to)?;
-        return Ok(());
+        return Some(fs::remove_file(&change.to));
     }
     // Written anew in place: the original is in the recycle bin.
     if change.replaced {
         if change.lost {
-            return Err(IoError::other("original_deleted"));
+            return Some(Err(IoError::other("original_deleted")));
         }
-        let original = find_in_trash(&change.from).map_err(IoError::other)?;
-        if change.from.exists() {
-            trash::delete(&change.from).map_err(|_| IoError::other("no_trash"))?;
-        }
-        return restore_item(original).map_err(IoError::other);
+        let restore = || {
+            let original = find_in_trash(&change.from).map_err(IoError::other)?;
+            if change.from.exists() {
+                trash::delete(&change.from).map_err(|_| IoError::other("no_trash"))?;
+            }
+            restore_item(original).map_err(IoError::other)
+        };
+        return Some(restore());
+    }
+    None
+}
+
+/// Takes back what was done to the tracks of one file.
+fn undo_tracks(change: &Change) -> std::io::Result<()> {
+    use std::io::Error as IoError;
+    if let Some(result) = undo_written(change) {
+        return result;
     }
     // Changed in place: set flags, languages and names back.
     let before = change
@@ -777,22 +804,32 @@ fn restore_from_trash(path: &Path) -> Result<(), String> {
 /// `run` is the id this returned for the batch's first file; `None` starts a
 /// new entry.
 pub fn note_tracks(run: Option<&str>, change: Change) -> Result<String, Error> {
-    note_tracks_in(&home(), run, change)
+    note_in(&home(), Action::Tracks, run, change)
 }
 
-fn note_tracks_in(home: &Path, run: Option<&str>, change: Change) -> Result<String, Error> {
+/// Like [`note_tracks`], for a batch of volume changes.
+pub fn note_loudness(run: Option<&str>, change: Change) -> Result<String, Error> {
+    note_in(&home(), Action::Loudness, run, change)
+}
+
+fn note_in(
+    home: &Path,
+    action: Action,
+    run: Option<&str>,
+    change: Change,
+) -> Result<String, Error> {
     let mut entries = read(home);
     if let Some(entry) = run.and_then(|id| {
         entries
             .iter_mut()
-            .find(|e| e.id == id && e.action == Action::Tracks && !e.undone)
+            .find(|e| e.id == id && e.action == action && !e.undone)
     }) {
         entry.changes.push(change);
         let id = entry.id.clone();
         save(home, &entries)?;
         return Ok(id);
     }
-    record(home, Action::Tracks, &[change])
+    record(home, action, &[change])
 }
 
 /// Removes folders that the rename created and the undo left empty.
