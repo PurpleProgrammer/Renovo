@@ -4,7 +4,7 @@ use crate::engine::{Item, Status};
 use crate::Error;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -134,7 +134,13 @@ fn history_file(home: &Path) -> PathBuf {
 pub fn load() -> Vec<Entry> {
     let home = home();
     recover(&home);
-    read(&home)
+    let mut entries = read(&home);
+    for entry in &mut entries {
+        if entry.changes.iter().any(|c| is_parked(&c.to)) {
+            entry.changes = without_parking(&entry.changes);
+        }
+    }
+    entries
 }
 
 fn read(home: &Path) -> Vec<Entry> {
@@ -243,8 +249,12 @@ fn recover(home: &Path) {
     }
 }
 
+fn key_of(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
 fn same_ignoring_case(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    key_of(a) == key_of(b)
 }
 
 fn free_name(target: &Path) -> PathBuf {
@@ -370,41 +380,109 @@ pub(crate) fn apply_in(
     // Videos first: a subtitle goes where its video went, or stays with it.
     let (leaders, followers): (Vec<&Item>, Vec<&Item>) =
         items.iter().partition(|item| item.follows.is_none());
+    let due = |item: &&Item| {
+        item.target.is_some() && matches!(item.status, Status::Ok | Status::Conflict)
+    };
+    // Files of the list are not replaced by others of it, unless they have
+    // their right name already and the user chose to replace.
+    let listed: HashSet<String> = items
+        .iter()
+        .filter(|item| item.status != Status::Unchanged)
+        .map(|item| key_of(&item.source))
+        .collect();
+    // Names their files have given up.
+    let mut given_up: HashSet<String> = HashSet::new();
     // Per video that was due: the planned name and the one it got, if any.
     let mut outcomes: HashMap<&Path, Option<(&Path, PathBuf)>> = HashMap::new();
-    for item in leaders.into_iter().chain(followers) {
-        let Some(planned) = &item.target else {
-            continue;
-        };
-        if !matches!(item.status, Status::Ok | Status::Conflict) {
-            continue;
-        }
-        let mut to = planned.clone();
-        if let Some(outcome) = item.follows.as_deref().and_then(|v| outcomes.get(v)) {
-            match outcome {
-                None => {
-                    report.skipped.push(Failure {
-                        path: item.source.clone(),
-                        reason: "video_not_renamed".into(),
-                    });
+    for group in [leaders, followers] {
+        let group: Vec<&Item> = group.into_iter().filter(due).collect();
+        let mut parked: HashMap<&Path, PathBuf> = HashMap::new();
+        for step in sequence(&group, action) {
+            let item = match step {
+                Step::Rename(i) => group[i],
+                Step::Park(i) => {
+                    let source = group[i].source.as_path();
+                    if action != Action::Test {
+                        let aside = parking_name(source);
+                        // Without it, the files that wait for the name keep theirs.
+                        if fs::rename(source, &aside).is_err() {
+                            continue;
+                        }
+                        let change = Change {
+                            from: source.to_path_buf(),
+                            to: aside.clone(),
+                            replaced: false,
+                            lost: false,
+                            tracks: None,
+                        };
+                        if let Some(journal) = &mut journal {
+                            let _ = journal.add(&change);
+                        }
+                        report.done.push(change);
+                        parked.insert(source, aside);
+                    }
+                    given_up.insert(key_of(source));
                     continue;
                 }
-                Some((planned, actual)) => to = beside(&to, planned, actual),
+            };
+            let Some(planned) = &item.target else {
+                continue;
+            };
+            let aside = parked.get(item.source.as_path());
+            let mut to = planned.clone();
+            if let Some(outcome) = item.follows.as_deref().and_then(|v| outcomes.get(v)) {
+                match outcome {
+                    None => {
+                        report.skipped.push(Failure {
+                            path: item.source.clone(),
+                            reason: "video_not_renamed".into(),
+                        });
+                        if let Some(aside) = aside {
+                            unpark(aside, &item.source, &mut report);
+                        }
+                        continue;
+                    }
+                    Some((planned, actual)) => to = beside(&to, planned, actual),
+                }
+            }
+            let name = key_of(&to);
+            let left = given_up.contains(&name);
+            let on_conflict = match on_conflict {
+                OnConflict::Overwrite
+                    if listed.contains(&name) && !left && name != key_of(&item.source) =>
+                {
+                    OnConflict::Skip
+                }
+                other => other,
+            };
+            let got = apply_one(
+                aside.unwrap_or(&item.source),
+                to,
+                action,
+                on_conflict,
+                without_trash,
+                left,
+                &mut report,
+            );
+            if let (Some(change), Some(journal)) =
+                (report.done.last().filter(|_| got), &mut journal)
+            {
+                let _ = journal.add(change);
+            }
+            if got && matches!(action, Action::Move | Action::Test) {
+                given_up.insert(key_of(&item.source));
+            }
+            let actual = report.done.last().filter(|_| got).map(|c| c.to.clone());
+            outcomes.insert(&item.source, actual.map(|to| (planned.as_path(), to)));
+            if let (Some(aside), false) = (aside, got) {
+                for failure in report.skipped.iter_mut().chain(&mut report.failed) {
+                    if failure.path == *aside {
+                        failure.path = item.source.clone();
+                    }
+                }
+                unpark(aside, &item.source, &mut report);
             }
         }
-        let got = apply_one(
-            &item.source,
-            to,
-            action,
-            on_conflict,
-            without_trash,
-            &mut report,
-        );
-        if let (Some(change), Some(journal)) = (report.done.last().filter(|_| got), &mut journal) {
-            let _ = journal.add(change);
-        }
-        let actual = report.done.last().filter(|_| got).map(|c| c.to.clone());
-        outcomes.insert(&item.source, actual.map(|to| (planned.as_path(), to)));
     }
     if action != Action::Test && !report.done.is_empty() {
         report.history_id = record(home, action, &report.done).ok();
@@ -415,7 +493,115 @@ pub(crate) fn apply_in(
             journal.finish();
         }
     }
+    report.done = without_parking(&report.done);
     report
+}
+
+/// A step of a run; the number is that of the item.
+enum Step {
+    /// Puts the file aside, so that another one can take its name.
+    Park(usize),
+    Rename(usize),
+}
+
+/// The order in which files can take over each other's names: first the file
+/// that holds a name, then the one that gets it. Where they go round in a
+/// circle, one is put aside.
+fn sequence(items: &[&Item], action: Action) -> Vec<Step> {
+    if !matches!(action, Action::Move | Action::Test) {
+        // The originals stay, so no name becomes free.
+        return (0..items.len()).map(Step::Rename).collect();
+    }
+    let holders: HashMap<String, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (key_of(&item.source), i))
+        .collect();
+    let holder = |i: usize| {
+        let target = items[i].target.as_deref()?;
+        holders.get(&key_of(target)).copied().filter(|h| *h != i)
+    };
+    let mut steps = Vec::new();
+    let mut placed = vec![false; items.len()];
+    for first in 0..items.len() {
+        let mut chain: Vec<usize> = Vec::new();
+        let mut next = Some(first);
+        while let Some(i) = next.filter(|i| !placed[*i]) {
+            if chain.contains(&i) {
+                steps.push(Step::Park(i));
+                break;
+            }
+            chain.push(i);
+            next = holder(i);
+        }
+        for i in chain.into_iter().rev() {
+            placed[i] = true;
+            steps.push(Step::Rename(i));
+        }
+    }
+    steps
+}
+
+/// The ending of a file that was put aside for a moment.
+const PARKED: &str = "renovo-tmp";
+
+fn is_parked(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == PARKED)
+}
+
+fn parking_name(source: &Path) -> PathBuf {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    let aside = source.with_file_name(format!("{name}.{PARKED}"));
+    if aside.exists() {
+        free_name(&aside)
+    } else {
+        aside
+    }
+}
+
+/// Gives a file that was put aside its name back, because it got no new one.
+/// If another file has that name by now, it gets a number.
+fn unpark(aside: &Path, source: &Path, report: &mut ApplyReport) {
+    let back = if source.exists() {
+        free_name(source)
+    } else {
+        source.to_path_buf()
+    };
+    if fs::rename(aside, &back).is_err() {
+        return;
+    }
+    if back == source {
+        report.done.retain(|c| c.to != aside);
+    } else {
+        report.done.push(Change {
+            from: aside.to_path_buf(),
+            to: back,
+            replaced: false,
+            lost: false,
+            tracks: None,
+        });
+    }
+}
+
+/// The changes as a person sees them: from the old name to the new one, without
+/// the stop on the way. The history keeps every step, so that all of them can
+/// be taken back in turn.
+fn without_parking(changes: &[Change]) -> Vec<Change> {
+    let stops: HashMap<&Path, &Path> = changes
+        .iter()
+        .filter(|c| is_parked(&c.to))
+        .map(|c| (c.to.as_path(), c.from.as_path()))
+        .collect();
+    changes
+        .iter()
+        .filter(|c| !is_parked(&c.to))
+        .map(|c| Change {
+            from: stops
+                .get(c.from.as_path())
+                .map_or_else(|| c.from.clone(), |from| from.to_path_buf()),
+            ..c.clone()
+        })
+        .collect()
 }
 
 /// The name of a subtitle after its video got another name than planned:
@@ -495,6 +681,8 @@ fn apply_one(
     action: Action,
     on_conflict: OnConflict,
     without_trash: bool,
+    // The file that had this name has gone, in a test run only on paper.
+    left: bool,
     report: &mut ApplyReport,
 ) -> bool {
     if !from.exists() {
@@ -508,7 +696,7 @@ fn apply_one(
     // exist beside "A.txt"; then the target is taken like any other.
     let case_only = same_ignoring_case(from, &to) && !(from != to && spelled_on_disk(&to));
     let taken = !case_only
-        && (to.exists()
+        && ((to.exists() && !(left && action == Action::Test))
             || (action == Action::Test
                 && report.done.iter().any(|c| same_ignoring_case(&c.to, &to))));
     let mut replaced = false;
@@ -679,7 +867,9 @@ fn undo_in(home: &Path, id: Option<&str>) -> Result<UndoReport, Error> {
         }
         match result {
             Ok(()) => {
-                report.restored += 1;
+                if !is_parked(&change.to) {
+                    report.restored += 1;
+                }
                 if change.replaced
                     && !back_from_trash
                     && !matches!(
@@ -912,6 +1102,105 @@ mod tests {
         assert_eq!(read(home).len(), 1);
     }
 
+    fn swap(dir: &Path, moves: &[(&str, &str)]) -> Vec<Item> {
+        moves
+            .iter()
+            .map(|(from, to)| Item {
+                source: dir.join(from),
+                target: Some(dir.join(to)),
+                status: Status::Ok,
+                detail: String::new(),
+                matched: String::new(),
+                group: String::new(),
+                follows: None,
+                episode: None,
+            })
+            .collect()
+    }
+
+    /// Name and content of every file in the folder.
+    fn listing(dir: &Path) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, fs::read_to_string(e.path()).unwrap())
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    #[test]
+    fn files_swap_their_names_and_get_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, dir) = (dir.path().join("home"), dir.path());
+        for name in ["1", "2", "3", "4", "5"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let before = listing(dir);
+        // 1, 2 and 3 go round in a circle, 5 waits for 4.
+        let items = swap(
+            dir,
+            &[("5", "4"), ("1", "2"), ("2", "3"), ("3", "1"), ("4", "6")],
+        );
+        for on_conflict in [OnConflict::Skip, OnConflict::Overwrite] {
+            let test = apply_in(&home, &items, Action::Test, on_conflict, false);
+            assert_eq!(test.done.len(), 5);
+            assert_eq!(listing(dir), before);
+
+            let report = apply_in(&home, &items, Action::Move, on_conflict, false);
+            assert!(report.failed.is_empty() && report.skipped.is_empty());
+            let mut done: Vec<(PathBuf, PathBuf)> = report
+                .done
+                .iter()
+                .map(|c| (c.from.clone(), c.to.clone()))
+                .collect();
+            let mut wanted: Vec<(PathBuf, PathBuf)> = items
+                .iter()
+                .map(|i| (i.source.clone(), i.target.clone().unwrap()))
+                .collect();
+            done.sort();
+            wanted.sort();
+            assert_eq!(done, wanted);
+            let now: Vec<String> = listing(dir)
+                .iter()
+                .map(|(n, c)| format!("{n}<{c}"))
+                .collect();
+            assert_eq!(now, ["1<3", "2<1", "3<2", "4<5", "6<4"]);
+
+            let undone = undo_in(&home, None).unwrap();
+            assert_eq!((undone.restored, undone.failed.len()), (5, 0));
+            assert_eq!(listing(dir), before);
+        }
+    }
+
+    #[test]
+    fn a_listed_file_that_stays_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, dir) = (dir.path().join("home"), dir.path());
+        for name in ["1", "2", "3"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let before = listing(dir);
+        // 2 is uncertain and stays; 1 wants its name and 3 that of 1.
+        let mut items = swap(dir, &[("3", "1"), ("1", "2"), ("2", "9")]);
+        items[1].status = Status::Conflict;
+        items[2].status = Status::Unsure;
+        let report = apply_in(&home, &items, Action::Move, OnConflict::Overwrite, false);
+        assert!(report.done.is_empty());
+        assert_eq!(report.skipped.len(), 2);
+        assert_eq!(listing(dir), before);
+
+        // Copies leave every original where it is.
+        let items = swap(dir, &[("1", "2"), ("2", "1")]);
+        let report = apply_in(&home, &items, Action::Copy, OnConflict::Overwrite, false);
+        assert_eq!(report.skipped.len(), 2);
+        assert_eq!(listing(dir), before);
+    }
+
     #[test]
     fn a_subtitle_stays_or_goes_with_its_video() {
         let item = |from: &Path, to: &Path, status: Status, follows: Option<&Path>| Item {
@@ -1046,6 +1335,7 @@ mod tests {
             to.clone(),
             Action::Move,
             OnConflict::Overwrite,
+            false,
             false,
             &mut report,
         );

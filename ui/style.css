@@ -176,6 +176,15 @@ input::placeholder { color: var(--slate); opacity: 0.75; }
 
 /* The list of names */
 .list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 28px 10px; }
+.episode .accept { margin-left: 10px; }
+#identify-open { margin-right: auto; margin-left: 8px; }
+.identify { margin: 0 28px 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--rv-radius); background: var(--rv-raised); }
+.identify .help { margin: 0; max-width: 90ch; }
+.identify-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.identify-bar label { font-weight: 500; }
+.identify-bar input { width: 92px; height: 32px; font-family: var(--mono); }
+.identify-status { margin: 10px 0 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.identify-status.bad { color: var(--warn); }
 .list-count { font-size: 13px; color: var(--slate); font-variant-numeric: tabular-nums; }
 .table-wrap {
   flex: 1; min-height: 0; overflow: auto; margin: 0 28px;
@@ -477,7 +486,7 @@ table.names { width: 100%; border-collapse: collapse; table-layout: fixed; }
   .controls { grid-template-columns: 1fr; margin: 0 12px 12px; }
   .table-wrap { margin: 0 12px; min-height: 320px; }
   .list-head { padding: 0 12px 8px; }
-  .rules { margin: 0 12px 10px; }
+  .rules, .identify { margin: 0 12px 10px; }
   .trk-panel, .trk-missing, .trk-modes, .vol-target, .vol-how { margin-left: 12px; margin-right: 12px; }
   #vol-target-help, #vol-scope-help, #vol-method-help, #vol-peaks-help, #vol-output-help { margin: 6px 0 0; flex-basis: 100%; }
   .trk-rule-cols { grid-template-columns: 1fr; }

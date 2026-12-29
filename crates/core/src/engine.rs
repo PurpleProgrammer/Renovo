@@ -80,6 +80,11 @@ pub struct Request {
     /// Episodes assigned by hand, by file. A subtitle takes the one of its video.
     #[serde(default)]
     pub episodes: HashMap<PathBuf, EpisodePick>,
+    /// Files of a series that keep their name until they are assigned an
+    /// episode, because the number in the name is known to be unreliable.
+    /// Subtitles beside them wait too. Their detail is `held`.
+    #[serde(default)]
+    pub held: HashSet<PathBuf>,
     /// The key for AcoustID. With one, music without title or artist in its
     /// tags is recognised by its sound.
     #[serde(default)]
@@ -465,6 +470,7 @@ fn base_work(path: &Path, index: usize, req: &Request) -> Work {
     if parsed.title.is_empty() {
         parsed.title = tidy_title(&stem);
     }
+    let mut problem = None;
     if req.mode == Mode::Series {
         if let Some(pick) = episode_pick(req, path, &stem) {
             parsed.season = Some(pick.season);
@@ -472,6 +478,8 @@ fn base_work(path: &Path, index: usize, req: &Request) -> Work {
             parsed.episode_end = None;
             parsed.number = None;
             parsed.airdate = None;
+        } else if req.held.iter().any(|held| speaks_for(held, path, &stem)) {
+            problem = Some("held".into());
         }
     }
     if let Some(q) = req
@@ -510,7 +518,7 @@ fn base_work(path: &Path, index: usize, req: &Request) -> Work {
         parsed,
         suffix,
         matched: String::new(),
-        problem: None,
+        problem,
         group,
         pin,
         episode: None,
@@ -523,20 +531,25 @@ fn episode_pick(req: &Request, path: &Path, stem: &str) -> Option<EpisodePick> {
     if let Some(pick) = req.episodes.get(path) {
         return Some(*pick);
     }
-    if !SUBTITLE_EXT.contains(&media::extension(path).as_str()) {
-        return None;
-    }
     req.episodes
         .iter()
-        .find(|(video, _)| {
-            video.parent() == path.parent()
-                && !SUBTITLE_EXT.contains(&media::extension(video).as_str())
-                && video
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(stem))
-        })
+        .find(|(file, _)| speaks_for(file, path, stem))
         .map(|(_, pick)| *pick)
+}
+
+/// Whether what is said about `file` holds for `path`: it is the same file,
+/// or `path` is a subtitle beside that video. `stem` is the name of `path`
+/// without extension and subtitle language.
+fn speaks_for(file: &Path, path: &Path, stem: &str) -> bool {
+    let is_subtitle = |path: &Path| SUBTITLE_EXT.contains(&media::extension(path).as_str());
+    file == path
+        || (is_subtitle(path)
+            && !is_subtitle(file)
+            && file.parent() == path.parent()
+            && file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(stem)))
 }
 
 /// Fills in what the tags of a music file leave out, from what the file sounds
@@ -986,6 +999,9 @@ fn lookup_series(req: &Request, http: &dyn Http, works: &mut [Work]) -> Vec<Grou
             order.push(key.clone());
             find_series(&lookup, &parsed, work.pin)
         });
+        if work.problem.is_some() {
+            continue;
+        }
         let marked = parsed.season.zip(parsed.episode);
         if marked.is_none() && parsed.number.is_none() && parsed.airdate.is_none() {
             work.problem = Some("no_episode_number".into());
@@ -1217,17 +1233,34 @@ fn mark_conflicts(items: &mut [Item]) {
             *counts.entry(key_of(t)).or_default() += 1;
         }
     }
-    for item in items.iter_mut() {
-        if item.status != Status::Ok {
-            continue;
+    for item in items.iter_mut().filter(|i| i.status == Status::Ok) {
+        if let Some(target) = &item.target {
+            if counts.get(&key_of(target)).copied().unwrap_or(0) > 1 {
+                item.status = Status::Conflict;
+                item.detail = "duplicate_target".into();
+            }
         }
-        let Some(target) = &item.target else { continue };
-        if counts.get(&key_of(target)).copied().unwrap_or(0) > 1 {
-            item.status = Status::Conflict;
-            item.detail = "duplicate_target".into();
-        } else if key_of(target) != key_of(&item.source) && target.exists() {
-            item.status = Status::Conflict;
-            item.detail = "target_exists".into();
+    }
+    // A name that another file of the list gives up is free, so files can
+    // swap names. One that keeps its name after all may hold up the next.
+    loop {
+        let leaving: HashSet<String> = items
+            .iter()
+            .filter(|i| i.status == Status::Ok)
+            .map(|i| key_of(&i.source))
+            .collect();
+        let mut held_up = false;
+        for item in items.iter_mut().filter(|i| i.status == Status::Ok) {
+            let Some(target) = &item.target else { continue };
+            let key = key_of(target);
+            if key != key_of(&item.source) && !leaving.contains(&key) && target.exists() {
+                item.status = Status::Conflict;
+                item.detail = "target_exists".into();
+                held_up = true;
+            }
+        }
+        if !held_up {
+            break;
         }
     }
 }
@@ -1254,6 +1287,7 @@ mod tests {
             picks: HashMap::new(),
             trust: false,
             episodes: HashMap::new(),
+            held: HashSet::new(),
             acoustid_key: None,
         }
     }
@@ -1324,6 +1358,17 @@ mod tests {
         assert_eq!(plan.items[1].detail, "no_episode_number");
         assert_eq!(plan.items[0].episode, None);
 
+        // Held back: the series is known, but no name is made from the number.
+        req.held.insert(unnumbered.clone());
+        req.held.insert(wrong.clone());
+        let held = super::plan(&req, &dark()).unwrap();
+        assert!(held
+            .items
+            .iter()
+            .all(|i| i.detail == "held" && i.status == Status::NoMatch));
+        assert_eq!(held.groups[0].chosen, Some(7));
+
+        // An assigned episode counts all the same.
         req.episodes.insert(
             wrong,
             EpisodePick {
@@ -1477,6 +1522,36 @@ mod tests {
         let unknown = FakeHttp::new(vec![("api.acoustid.org", json!({ "results": [] }))]);
         let items = preview(&req, &unknown).unwrap();
         assert_eq!(items[0].detail, "not_recognised");
+    }
+
+    #[test]
+    fn a_name_that_another_file_gives_up_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = |moves: &[(&str, &str, Status)]| -> Vec<Item> {
+            moves
+                .iter()
+                .map(|(from, to, status)| Item {
+                    source: touch(dir.path(), from),
+                    target: Some(dir.path().join(to)),
+                    status: *status,
+                    detail: String::new(),
+                    matched: String::new(),
+                    group: String::new(),
+                    follows: None,
+                    episode: None,
+                })
+                .collect()
+        };
+        use Status::*;
+        let mut items = files(&[("a", "b", Ok), ("b", "a", Ok), ("c", "d", Ok)]);
+        mark_conflicts(&mut items);
+        assert!(items.iter().all(|i| i.status == Ok));
+
+        // d is uncertain and stays, so c keeps its name, and so does e.
+        let mut items = files(&[("e", "c", Ok), ("c", "d", Ok), ("d", "x", Unsure)]);
+        mark_conflicts(&mut items);
+        let status: Vec<Status> = items.iter().map(|i| i.status).collect();
+        assert_eq!(status, [Conflict, Conflict, Unsure]);
     }
 
     #[test]

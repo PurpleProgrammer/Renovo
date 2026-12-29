@@ -36,6 +36,11 @@ const state = {
   chooser: null,
   // Episodes assigned by hand, by file: { season, number }.
   episodePicks: {},
+  // What the content of the files said, by file, as the core gives it. A file that was not surely
+  // recognised is held back until it is assigned an episode, whatever its name says.
+  recognised: {},
+  // The search by content: `status` is the line under the button, `season` what the user typed (null: nothing yet).
+  identify: { open: false, busy: false, stop: false, status: '', bad: false, season: null },
   // The row whose list of episodes is open: { source, id, season }.
   episodePicker: null,
   // Episode lists that were loaded, by source, language and series: an array, or a string when loading failed.
@@ -104,6 +109,7 @@ async function start() {
     listen('watch', (event) => watched(event.payload || []));
     listen('update-progress', (event) => updateProgress(event.payload));
     listen('tracks-progress', (event) => trackProgress(event.payload));
+    listen('identify-progress', (event) => identifyProgress(event.payload));
     listen('loudness-progress', (event) => loudnessProgress(event.payload));
     // The app was started again while it was running, perhaps with a folder.
     listen('open-paths', (event) => {
@@ -189,11 +195,34 @@ function bind() {
   });
   $('clear').addEventListener('click', () => {
     state.files[state.view] = [];
-    if (state.view === 'series') state.episodePicks = {};
+    if (state.view === 'series') {
+      state.episodePicks = {};
+      forgetContent();
+    }
     state.episodePicker = null;
     refresh();
   });
   $('output').addEventListener('click', chooseOutput);
+  $('identify-open').addEventListener('click', () => {
+    state.identify.open = !state.identify.open;
+    renderIdentify();
+    if (state.identify.open) $('identify-season').focus();
+  });
+  $('identify-season').addEventListener('input', () => (state.identify.season = $('identify-season').value));
+  $('identify').addEventListener('submit', (event) => {
+    event.preventDefault();
+    identify();
+  });
+  $('identify-stop').addEventListener('click', () => {
+    state.identify.stop = true;
+    invoke('identify_stop').catch(fail);
+    identifyStatus(t('identify.stopping'));
+  });
+  $('identify-accept').addEventListener('click', () => acceptContent(guesses()));
+  $('identify-reset').addEventListener('click', () => {
+    forgetContent();
+    refresh();
+  });
   $('action').addEventListener('change', () => {
     state.settings.action = $('action').value;
     saveSettings(true);
@@ -1973,10 +2002,12 @@ async function refresh() {
         query: state.query[mode] || null,
         picks: state.picks[mode] || {},
         episodes: mode === 'series' ? state.episodePicks : {},
+        held: mode === 'series' ? heldFiles() : [],
       },
     });
     if (run !== state.previewRun) return;
     state.items = plan.items;
+    for (const item of state.items) if (item.detail === 'held') item.detail = heldDetail(item);
     state.groups = plan.groups;
   } catch (error) {
     if (run !== state.previewRun) return;
@@ -2037,7 +2068,7 @@ function choiceName(choice) {
 function matchLine(item, previous) {
   const group = item.group && state.groups.find((g) => g.key === item.group);
   if (!group) return null;
-  const kind = (i) => (i.status === 'no_match' ? i.detail : i.status === 'unsure' ? 'unsure' : 'matched');
+  const kind = (i) => (i.status === 'no_match' && !isHeld(i) ? i.detail : i.status === 'unsure' ? 'unsure' : 'matched');
   const repeated = previous && previous.group === item.group && kind(previous) === kind(item);
   if (repeated && !(state.chooser?.key === group.key && state.chooser.source === item.source)) return null;
   if (item.status === 'no_match' && !NO_MATCH_WITH_CHOICE.includes(item.detail)) return null;
@@ -2086,21 +2117,30 @@ function episodeLine(item) {
   const group = item.group && state.groups.find((g) => g.key === item.group);
   const id = item.episode?.series ?? group?.chosen;
   if (!id) return null;
-  const unmatched = item.status === 'no_match' && EPISODE_BY_HAND.includes(item.detail);
+  const unmatched = item.status === 'no_match' && (EPISODE_BY_HAND.includes(item.detail) || isHeld(item));
   if (!item.episode && !unmatched) return null;
 
   const byHand = item.source in state.episodePicks;
+  const content = byHand && state.recognised[item.source];
   const open = state.episodePicker?.source === item.source;
   const wrap = el('div', 'match episode');
-  const toggle = el('button', 'match-toggle', t(unmatched ? 'episode.choose' : byHand ? 'episode.by_hand' : 'episode.change'));
+  const label = content ? t('episode.by_content') : t(unmatched ? 'episode.choose' : byHand ? 'episode.by_hand' : 'episode.change');
+  const toggle = el('button', 'match-toggle', label);
   toggle.type = 'button';
+  if (content) toggle.title = contentNumbers(content);
   toggle.setAttribute('aria-expanded', String(open));
   toggle.addEventListener('click', () => {
-    state.episodePicker = open ? null : { source: item.source, id, season: item.episode?.season ?? null };
+    state.episodePicker = open ? null : { source: item.source, id, season: item.episode?.season ?? state.recognised[item.source]?.season ?? null };
     state.chooser = null;
     renderRows();
   });
   wrap.append(toggle);
+  if (isHeld(item) && state.recognised[item.source]?.season != null) {
+    const accept = el('button', 'btn small accept', t('identify.accept'));
+    accept.type = 'button';
+    accept.addEventListener('click', () => acceptContent([item.source]));
+    wrap.append(accept);
+  }
   if (open) wrap.append(episodePicker(item));
   return wrap;
 }
@@ -2179,6 +2219,7 @@ function episodePicker(item) {
     reset.type = 'button';
     reset.addEventListener('click', () => {
       delete state.episodePicks[item.source];
+      delete state.recognised[item.source];
       state.episodePicker = null;
       refresh();
     });
@@ -2193,10 +2234,145 @@ function episodePicker(item) {
     const checked = form.querySelector('input[name="episode"]:checked');
     if (!checked) return;
     state.episodePicks[item.source] = { season: picker.season, number: Number(checked.value) };
+    delete state.recognised[item.source];
     state.episodePicker = null;
     refresh();
   });
   return form;
+}
+
+// ---------- Episodes by content ----------
+
+const isMatroska = (path) => /\.(mkv|mk3d)$/i.test(path);
+const isHeld = (item) => item.detail.startsWith('content_');
+
+// Files whose content was looked at without a sure result and that nobody assigned an episode.
+const heldFiles = () => Object.keys(state.recognised).filter((path) => !(path in state.episodePicks));
+
+const contentNumbers = (found) => t('identify.numbers', { n: Math.round(found.score * 100), m: Math.round(found.next * 100) });
+
+function heldDetail(item) {
+  // A subtitle waits with its video.
+  const found = state.recognised[item.source] || state.recognised[item.follows];
+  if (!found || found.verdict === 'no_times') return 'content_none';
+  if (found.season == null) return 'content_unknown';
+  const name = [episodeCode(found.season, found.number), found.title].filter(Boolean).join(' ');
+  return `${found.verdict === 'twice' ? 'content_twice' : 'content_unsure'}:${name}`;
+}
+
+// Files with an uncertain guess. Of two files with the same content only the user can choose one.
+const guesses = () => heldFiles().filter((path) => state.recognised[path].verdict === 'unsure' && state.recognised[path].season != null);
+
+// Assigns the episodes that were only guessed, as if chosen by hand.
+function acceptContent(paths) {
+  for (const path of paths) {
+    const { season, number } = state.recognised[path];
+    state.episodePicks[path] = { season, number };
+    delete state.recognised[path];
+  }
+  state.episodePicker = null;
+  refresh();
+}
+
+// Drops the results and the episodes that were assigned by them.
+function forgetContent() {
+  for (const path of Object.keys(state.recognised)) delete state.episodePicks[path];
+  state.recognised = {};
+  identifyStatus('');
+}
+
+function identifyStatus(text, bad) {
+  Object.assign(state.identify, { status: text, bad: !!bad });
+  renderIdentify();
+}
+
+function identifyProgress(progress) {
+  if (!state.identify.busy || state.identify.stop) return;
+  identifyStatus(t('identify.comparing', { code: episodeCode(progress.season, progress.number), n: progress.done + 1, m: progress.total }));
+}
+
+function identifyReason(error) {
+  const code = String(error).split(':')[0];
+  if (hasText(`identify.why.${code}`)) return t(`identify.why.${code}`);
+  return hasText(`subs.why.${code}`) && code !== 'offline' ? t(`subs.why.${code}`) : explain(String(error));
+}
+
+// Reads the files one after the other, then has them compared, series by series.
+async function identify() {
+  const box = state.identify;
+  if (box.busy || state.busy) return;
+  const files = state.files.series.filter(isMatroska);
+  const seasons = [...new Set(($('identify-season').value.match(/\d+/g) || []).map(Number))];
+  const bySeries = new Map();
+  for (const path of files) {
+    const item = state.items.find((i) => i.source === path);
+    const group = item?.group && state.groups.find((g) => g.key === item.group);
+    if (!group?.chosen || group.unsure) return identifyStatus(t('identify.why.no_series'), true);
+    bySeries.set(group.chosen, [...(bySeries.get(group.chosen) || []), path]);
+  }
+  if (!seasons.length) return identifyStatus(t('identify.why.no_season'), true);
+  const source = $('source').value;
+  Object.assign(box, { busy: true, stop: false });
+  renderSummary();
+  const results = [];
+  let trouble = null;
+  let remaining = null;
+  try {
+    for (const [i, path] of files.entries()) {
+      identifyStatus(t('identify.reading', { n: i + 1, m: files.length, name: baseName(path) }));
+      // A file that cannot be read is one without subtitles.
+      await invoke('identify_read', { path }).catch(() => 0);
+      if (box.stop) throw 'cancelled';
+    }
+    for (const [series, paths] of bySeries) {
+      const outcome = await invoke('identify_match', { files: paths, series, source, seasons });
+      results.push(...outcome.files);
+      trouble ||= outcome.trouble;
+      remaining = outcome.remaining ?? remaining;
+    }
+    // The list may have changed meanwhile.
+    const listed = new Set(state.files.series);
+    for (const found of results.filter((f) => listed.has(f.path))) {
+      state.recognised[found.path] = found;
+      if (found.verdict === 'sure') state.episodePicks[found.path] = { season: found.season, number: found.number };
+      else delete state.episodePicks[found.path];
+    }
+    const lines = [t('identify.result', { n: results.filter((f) => f.verdict === 'sure').length, m: files.length })];
+    if (trouble) lines.push(t('identify.trouble', { reason: identifyReason(trouble) }));
+    if (remaining !== null) lines.push(t('identify.remaining', { n: remaining }));
+    identifyStatus(lines.join(' '), trouble);
+  } catch (error) {
+    if (String(error) === 'cancelled') identifyStatus(t('identify.stopped'));
+    else identifyStatus(identifyReason(error), true);
+  }
+  box.busy = false;
+  state.episodePicker = null;
+  renderIdentify();
+  refresh();
+}
+
+function renderIdentify() {
+  const box = state.identify;
+  const possible = state.view === 'series' && state.files.series.some(isMatroska);
+  $('identify-open').hidden = !possible;
+  $('identify-open').setAttribute('aria-expanded', String(box.open));
+  $('identify').hidden = !possible || !box.open;
+  if (box.season === null) {
+    // Until something is typed: the seasons in the names.
+    const seasons = new Set(state.files.series.map((path) => /s(\d{1,2})[ ._-]?e\d/i.exec(baseName(path))?.[1]).filter(Boolean).map(Number));
+    $('identify-season').value = [...seasons].sort((a, b) => a - b).join(', ');
+  }
+  $('identify-season').disabled = box.busy;
+  $('identify-start').hidden = box.busy;
+  $('identify-stop').hidden = !box.busy;
+  $('identify-stop').disabled = box.stop;
+  const open = guesses().length;
+  $('identify-accept').hidden = box.busy || !open;
+  $('identify-accept').textContent = t('identify.accept_all', { n: open });
+  $('identify-reset').hidden = box.busy || !Object.keys(state.recognised).length;
+  $('identify-status').textContent = box.status;
+  $('identify-status').hidden = !box.status;
+  $('identify-status').classList.toggle('bad', box.bad);
 }
 
 // Asks where to save an episode list and writes it; the file ending chooses the format.
@@ -2355,6 +2531,8 @@ function renderRows() {
       else if (hasText(`matched.${item.matched}`)) newCell.append(el('div', 'sub', t(`matched.${item.matched}`)));
     } else if (item.status === 'no_match') {
       newCell.append(el('div', 'reason', explain(item.detail)));
+      const content = isHeld(item) && state.recognised[item.source];
+      if (content && content.season != null) newCell.append(el('div', 'sub', contentNumbers(content)));
       if (item.matched && !hasText(`matched.${item.matched}`)) newCell.append(el('div', 'sub', item.matched));
     } else {
       newCell.append(el('div', 'name new', '…'));
@@ -2373,6 +2551,7 @@ function renderRows() {
     x.addEventListener('click', () => {
       state.files[state.view] = state.files[state.view].filter((f) => f !== item.source);
       delete state.episodePicks[item.source];
+      delete state.recognised[item.source];
       refresh();
     });
     xCell.append(x);
@@ -2387,6 +2566,7 @@ function renderRows() {
     }
   }
   renderMissing();
+  renderIdentify();
   renderSummary();
 }
 
@@ -2435,7 +2615,7 @@ function renderSummary() {
 
   const n = readyCount();
   const action = $('action').value;
-  $('go').disabled = n === 0 || state.busy;
+  $('go').disabled = n === 0 || state.busy || state.identify.busy;
   $('go').textContent = n === 0 ? t('go.none') : n === 1 ? t(`go.${action}_1`) : t(`go.${action}`, { n });
   $('clear').hidden = !state.items.length;
 }
@@ -2595,7 +2775,10 @@ async function go() {
       const moved = new Map(report.done.map((c) => [c.from, c.to]));
       state.files[mode] = state.files[mode].map((f) => moved.get(f) || f);
       // A file under its new name carries its episode in the name.
-      for (const from of moved.keys()) delete state.episodePicks[from];
+      for (const from of moved.keys()) {
+        delete state.episodePicks[from];
+        delete state.recognised[from];
+      }
     }
     if (report.failed.some((f) => f.reason === 'no_trash')) {
       toast(t('toast.no_trash', { n, f: report.failed.length }), report.history_id, true);

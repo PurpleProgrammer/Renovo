@@ -7,10 +7,14 @@ use file_renamer_core::checksum::{self, Algo, Verdict};
 use file_renamer_core::engine::{self, Group, Item, Mode, Request, Status};
 use file_renamer_core::episodes::{self, ListFormat};
 use file_renamer_core::history::{self, Action, OnConflict};
+use file_renamer_core::identify::Verdict as Match;
 use file_renamer_core::loudness::{self, Ffmpeg, Measured, Method, Peaks, Scope};
-use file_renamer_core::provider::{Lookup, Source, UreqHttp};
+use file_renamer_core::parse;
+use file_renamer_core::provider::{Episode, Lookup, Source, UreqHttp};
+use file_renamer_core::recognise::{self, Reference};
 use file_renamer_core::rules::{CaseMode, Position, Rule};
 use file_renamer_core::settings;
+use file_renamer_core::subtitle_times;
 use file_renamer_core::subtitles::{self, Session, UreqNet};
 use file_renamer_core::track_presets::{self, Others, Preset, Rule as TrackRule};
 use file_renamer_core::tracks::{self, Kind, Outcome, Tools, Track, Wanted};
@@ -45,6 +49,10 @@ enum Command {
     Episodes(EpisodesArgs),
     /// Fetch missing subtitles from OpenSubtitles.com and put them beside the videos.
     Subtitles(SubtitlesArgs),
+    /// Tell which episode each MKV file is by when its subtitles appear, for
+    /// ripped discs whose files are out of order. Compares with subtitles from
+    /// OpenSubtitles.com. Renames nothing.
+    Identify(IdentifyArgs),
     /// Reorder, remove or mark the audio and subtitle tracks of many MKV files
     /// at once (needs MKVToolNix). Without changes, lists the tracks.
     Tracks(TracksArgs),
@@ -79,6 +87,34 @@ struct SubtitlesArgs {
     /// Only show what is on offer; fetch nothing.
     #[arg(long)]
     list: bool,
+}
+
+#[derive(clap::Args)]
+struct IdentifyArgs {
+    /// MKV files, or folders that hold them.
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    /// Name of the series. Default: what the file names say.
+    #[arg(short, long)]
+    query: Option<String>,
+    /// Year the series began, to tell namesakes apart.
+    #[arg(short, long)]
+    year: Option<i32>,
+    /// Seasons to look in, e.g. 1,2; 0 means the specials. Default: those in
+    /// the file names, and of the specials only the ones named there.
+    #[arg(short, long, value_delimiter = ',')]
+    season: Vec<u32>,
+    /// Language of the subtitles to compare with. Default: en if a file has
+    /// English subtitles, otherwise the first configured one.
+    #[arg(short, long)]
+    lang: Option<String>,
+    /// Compare with the SRT files in this folder instead (S01E02 in their
+    /// names) and ask no online source.
+    #[arg(long, value_name = "FOLDER")]
+    references: Option<PathBuf>,
+    /// Look for files in subfolders too.
+    #[arg(short, long)]
+    recursive: bool,
 }
 
 #[derive(clap::Args)]
@@ -499,6 +535,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Extract(args) => extract(args),
         Command::Episodes(args) => episode_list(args),
         Command::Subtitles(args) => fetch_subtitles(args),
+        Command::Identify(args) => identify_files(args),
         Command::Tracks(args) => change_tracks(args),
         Command::Presets(cmd) => presets(cmd),
         Command::Loudness(args) => change_loudness(args),
@@ -778,6 +815,7 @@ fn rename(args: RenameArgs) -> Result<ExitCode, String> {
         picks: Default::default(),
         trust: args.accept_unsure,
         episodes: Default::default(),
+        held: Default::default(),
         acoustid_key: Some(saved.acoustid_key).filter(|k| !k.is_empty()),
     };
     let plan = engine::plan(&request, &UreqHttp::default()).map_err(|e| e.to_string())?;
@@ -888,6 +926,7 @@ fn explain(detail: &str) -> String {
         "no_tags" => "the file has no tags; with an AcoustID key it is recognised by its sound (renovo config set acoustid-key <KEY>)".into(),
         "not_recognised" => "the file has no tags, and AcoustID does not know its sound".into(),
         "acoustid_key_rejected" => "AcoustID rejected the request; check the key".into(),
+        "no_times" => "too few subtitles to tell".into(),
         "unreadable" => "the file could not be read".into(),
         "no_date" => "no date found".into(),
         "empty_name" => "the new name would be empty".into(),
@@ -1116,6 +1155,179 @@ fn fetch_subtitles(args: SubtitlesArgs) -> Result<ExitCode, String> {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    })
+}
+
+fn identify_files(args: IdentifyArgs) -> Result<ExitCode, String> {
+    let saved = settings::load();
+    let files = tracks::find(&absolute(&args.paths), args.recursive);
+    if files.is_empty() {
+        return Err("No MKV files found.".into());
+    }
+    for (index, file) in files.iter().enumerate() {
+        eprintln!("Reading {}/{}: {}", index + 1, files.len(), name(file));
+        match recognise::times(file) {
+            Ok(found) => {
+                for track in found {
+                    let lines = track.starts.len();
+                    eprintln!("    {}  {lines} lines  {}", track.language, track.name);
+                }
+            }
+            Err(reason) => eprintln!("    {}", explain(&reason)),
+        }
+    }
+    let (found, compared) = match &args.references {
+        Some(folder) => {
+            let references = local_references(folder)?;
+            if references.is_empty() {
+                return Err("The folder holds no SRT files with S01E02 in their names.".into());
+            }
+            (recognise::compare(&files, &references), references.len())
+        }
+        None => {
+            let outcome = online_comparison(&args, &saved, &files)?;
+            if let Some(reason) = &outcome.trouble {
+                eprintln!(
+                    "Not all subtitles could be fetched: {}",
+                    explain_subtitles(reason)
+                );
+                eprintln!("What was fetched is kept; run the command again to go on from there.");
+            }
+            if let Some(left) = outcome.remaining {
+                eprintln!("{left} downloads left today at OpenSubtitles.");
+            }
+            (outcome.files, outcome.compared)
+        }
+    };
+    println!();
+    for file in &found {
+        println!("  {}", name(&file.path));
+        let (Some(season), Some(number)) = (file.season, file.number) else {
+            println!("    ?  {}", explain("no_times"));
+            continue;
+        };
+        let what = format!("S{season:02}E{number:02} {}", file.title);
+        let what = what.trim();
+        match file.verdict {
+            Match::Sure => println!("    -> {what}"),
+            Match::Twice => println!("    !  {what}, like another file"),
+            _ => println!("    ?  uncertain, perhaps {what}"),
+        }
+        println!(
+            "       fits {:.0} %, next best {:.0} %",
+            file.score * 100.0,
+            file.next * 100.0
+        );
+    }
+    let sure = found.iter().filter(|f| f.verdict == Match::Sure).count();
+    println!(
+        "\n{sure} of {} files recognised, compared with {compared} episodes. Nothing was renamed.",
+        files.len()
+    );
+    Ok(if sure == files.len() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+/// The SRT files of a folder that have season and episode in their names.
+fn local_references(folder: &Path) -> Result<Vec<Reference>, String> {
+    let entries = std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    let mut list: Vec<Reference> = Vec::new();
+    for path in paths {
+        let srt = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("srt"));
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let named = parse::parse_series_name(&stem);
+        let (true, Some(season), Some(number)) = (srt, named.season, named.episode) else {
+            continue;
+        };
+        // Two subtitles for one episode would stand in each other's way.
+        if list
+            .iter()
+            .any(|r| (r.season, r.number) == (season, number))
+        {
+            continue;
+        }
+        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        list.push(Reference {
+            season,
+            number,
+            title: String::new(),
+            starts: subtitle_times::of_srt(&data),
+        });
+    }
+    Ok(list)
+}
+
+/// Compares the files with subtitles from OpenSubtitles.
+fn online_comparison(
+    args: &IdentifyArgs,
+    saved: &settings::Settings,
+    files: &[PathBuf],
+) -> Result<recognise::Outcome, String> {
+    let title = args
+        .query
+        .clone()
+        .or_else(|| {
+            let stem = files.first()?.file_stem()?.to_string_lossy();
+            Some(parse::parse_series_name(&stem).title)
+        })
+        .filter(|title| !title.is_empty())
+        .ok_or("Name the series with --query.")?;
+    let http = UreqHttp::default();
+    let lookup = Lookup {
+        http: &http,
+        source: saved.series_source,
+        api_key: Some(saved.tmdb_key.clone()).filter(|key| !key.is_empty()),
+        language: saved.language.clone(),
+    };
+    let series = lookup
+        .search_series(&title, args.year)
+        .map_err(|e| explain(&e.to_string()))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("No series found for \"{title}\"."))?;
+    let year = series.year.map(|y| format!(" ({y})")).unwrap_or_default();
+    eprintln!("Series: {}{year}", series.name);
+    let job = recognise::Job {
+        files: files.to_vec(),
+        series: series.id,
+        seasons: args.season.clone(),
+        language: args.lang.clone(),
+        fallback: saved
+            .wanted_subtitles()
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
+        folder: history::home().join("references"),
+    };
+    let net = UreqNet::default();
+    let account = saved.subtitle_account();
+    let mut open = || {
+        let mut session = Session::default();
+        session.open(&net, &account)?;
+        Ok((account.clone(), session))
+    };
+    let mut progress = |episode: &Episode, _: usize, _: usize| {
+        eprintln!(
+            "Comparing with S{:02}E{:02} {}",
+            episode.season, episode.number, episode.title
+        );
+        true
+    };
+    recognise::recognise(&lookup, &net, &mut open, &job, &mut progress).map_err(|reason| {
+        match reason.as_str() {
+            "no_season" => "Name the season with --season, e.g. --season 1".into(),
+            "no_references" => "OpenSubtitles has no subtitles for these episodes.".into(),
+            "no_times" => "None of the files has enough subtitles to compare.".into(),
+            code if code.starts_with("subtitle_") => explain_subtitles(code),
+            code => explain(code),
+        }
     })
 }
 
