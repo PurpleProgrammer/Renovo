@@ -34,6 +34,7 @@ In all areas:
 - Series are also found by their other titles (`Money Heist` is “La Casa de Papel”)
 - Choice between several matches: under each new name stands what was found. A click on it shows the other matches and, if you like, searches for another title. The choice applies to all files with the same title.
 - Episode list: “Change episode” under a series file shows all seasons and episodes of the series. An episode can be assigned by hand when the file name gives none or the wrong one; subtitles beside the video follow.
+- Episodes by content: “Recognise by content” finds out which episode each MKV file holds, for ripped discs whose files are out of order. It compares when the subtitles appear with subtitles from OpenSubtitles.com (needs your own free API key; one download per episode, kept for the next time). Uncertain files are held back until you choose their episode.
 - Missing episodes: under the list, each series names the broadcast episodes of a season that are not among the files (in the terminal after the preview)
 - Uncertain matches are renamed only after you confirm them, for example `Dune.mkv` without a year (1984 or 2021) or “One Piece” (anime or live action)
 - Entry in the context menu of Windows Explorer (switch it on in the settings): a right click on a folder opens it in Renovo. On Windows 11 it is under “Show more options”.
@@ -118,6 +119,12 @@ renovo episodes "Dark" --season 1 --output dark.csv
 ```
 
 Saves the episode list of a series; the file ending chooses the format (`.csv`, `.json`, `.md`, `.txt`). Without `--output` the list is printed.
+
+```bash
+renovo identify "F:\Doctor Who" --query "Doctor Who" --year 2005 --season 5
+```
+
+Tells which episode each MKV file holds by when its subtitles appear, and renames nothing. Needs the OpenSubtitles key (see below). `--references FOLDER` compares with your own SRT files (`S01E02` in their names) instead.
 
 ```bash
 renovo extract "D:\Downloads" --recursive --delete

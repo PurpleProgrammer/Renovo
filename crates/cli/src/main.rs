@@ -815,6 +815,7 @@ fn rename(args: RenameArgs) -> Result<ExitCode, String> {
         picks: Default::default(),
         trust: args.accept_unsure,
         episodes: Default::default(),
+        held: Default::default(),
         acoustid_key: Some(saved.acoustid_key).filter(|k| !k.is_empty()),
     };
     let plan = engine::plan(&request, &UreqHttp::default()).map_err(|e| e.to_string())?;

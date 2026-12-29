@@ -11,7 +11,8 @@ use file_renamer_core::crash;
 use file_renamer_core::engine::{self, Item, Mode, Plan, Request};
 use file_renamer_core::history::{self, Action, ApplyReport, Entry, OnConflict, UndoReport};
 use file_renamer_core::loudness::{self, Ffmpeg, Gain, Measured};
-use file_renamer_core::provider::{CachedHttp, Episode, Http as _, Source, UreqHttp};
+use file_renamer_core::provider::{CachedHttp, Episode, Http as _, Lookup, Source, UreqHttp};
+use file_renamer_core::recognise;
 use file_renamer_core::releases;
 use file_renamer_core::settings::{self, Settings};
 use file_renamer_core::subtitles;
@@ -20,6 +21,7 @@ use file_renamer_core::tracks::{self, Outcome, Tools, Track, Wanted};
 use file_renamer_core::watch::{self, Pass, Watcher};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::async_runtime::spawn_blocking;
@@ -131,6 +133,95 @@ fn subtitle_access(
     }
     kept.1.open(net, &account)?;
     Ok((account, kept.1.clone()))
+}
+
+/// Set when the user stops the recognition of episodes.
+#[derive(Default)]
+struct IdentifyStop(AtomicBool);
+
+/// Reads when the subtitles of a file appear; `identify_match` then has it at
+/// hand. Gives the number of lines in the fullest track.
+#[tauri::command]
+async fn identify_read(path: PathBuf) -> Result<usize, String> {
+    blocking(move || {
+        let times = recognise::times(&path)?;
+        Ok(times.iter().map(|t| t.starts.len()).max().unwrap_or(0))
+    })
+    .await?
+}
+
+#[derive(Clone, Serialize)]
+struct IdentifyProgress {
+    season: u32,
+    number: u32,
+    done: usize,
+    total: usize,
+}
+
+/// Which episodes of a series the files are, by when their subtitles appear.
+/// Reports each episode that is compared as `identify-progress`.
+#[tauri::command]
+async fn identify_match(
+    files: Vec<PathBuf>,
+    series: u64,
+    source: Source,
+    seasons: Vec<u32>,
+    app: AppHandle,
+    http: State<'_, Http>,
+    kept: State<'_, Arc<SubtitleSession>>,
+    stop: State<'_, Arc<IdentifyStop>>,
+) -> Result<recognise::Outcome, String> {
+    let http = http.inner().clone();
+    let kept = kept.inner().clone();
+    let stop = stop.inner().clone();
+    stop.0.store(false, Ordering::Relaxed);
+    blocking(move || {
+        let saved = settings::load();
+        let lookup = Lookup {
+            http: &*http,
+            source,
+            api_key: Some(saved.tmdb_key.clone()).filter(|key| !key.is_empty()),
+            language: saved.language.clone(),
+        };
+        let job = recognise::Job {
+            files,
+            series,
+            seasons,
+            language: None,
+            fallback: saved
+                .wanted_subtitles()
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            folder: history::home().join("references"),
+        };
+        let net = subtitles::UreqNet::default();
+        let mut open = || subtitle_access(&net, &kept);
+        recognise::recognise(
+            &lookup,
+            &net,
+            &mut open,
+            &job,
+            &mut |episode, done, total| {
+                let _ = app.emit(
+                    "identify-progress",
+                    IdentifyProgress {
+                        season: episode.season,
+                        number: episode.number,
+                        done,
+                        total,
+                    },
+                );
+                !stop.0.load(Ordering::Relaxed)
+            },
+        )
+    })
+    .await?
+}
+
+#[tauri::command]
+fn identify_stop(stop: State<'_, Arc<IdentifyStop>>) {
+    stop.0.store(true, Ordering::Relaxed);
 }
 
 /// The videos among the given files and folders.
@@ -941,6 +1032,9 @@ fn main() {
             loudness_plan,
             loudness_together,
             loudness_apply,
+            identify_read,
+            identify_match,
+            identify_stop,
             update_check,
             update_install,
             open_releases,
@@ -954,6 +1048,7 @@ fn main() {
         .manage(Pending::default())
         .manage(ReleasePage::default())
         .manage(Arc::new(SubtitleSession::default()))
+        .manage(Arc::new(IdentifyStop::default()))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // The window is built here so that a portable copy can keep the

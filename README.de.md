@@ -34,6 +34,7 @@ Dazu in allen Bereichen:
 - Serien werden auch über ihre anderen Titel gefunden (`Haus des Geldes` ist «La Casa de Papel»)
 - Auswahl zwischen mehreren Treffern: Unter jedem neuen Namen steht, was gefunden wurde. Ein Klick darauf zeigt die anderen Treffer und sucht auf Wunsch nach einem anderen Titel. Die Wahl gilt für alle Dateien mit demselben Titel.
 - Episodenliste: «Folge ändern» unter einer Seriendatei zeigt alle Staffeln und Folgen der Serie. Eine Folge lässt sich von Hand zuordnen, wenn der Dateiname keine oder die falsche nennt; Untertitel neben dem Video ziehen mit.
+- Folgen am Inhalt: «Am Inhalt erkennen» findet heraus, welche Folge jede MKV-Datei enthält, für gerippte Discs mit falscher Reihenfolge. Verglichen wird, wann die Untertitel erscheinen, mit Untertiteln von OpenSubtitles.com (braucht deinen eigenen kostenlosen API-Schlüssel; pro Folge ein Download, der gespeichert bleibt). Unsichere Dateien behalten ihren Namen, bis du die Folge wählst.
 - Fehlende Folgen: Unter der Liste steht pro Serie, welche gesendeten Folgen einer Staffel nicht unter den Dateien sind (im Terminal nach der Vorschau)
 - Unsichere Treffer werden erst nach deiner Bestätigung umbenannt, zum Beispiel `Dune.mkv` ohne Jahr (1984 oder 2021) oder «One Piece» (Anime oder Realserie)
 - Eintrag im Kontextmenü des Windows-Explorers (in den Einstellungen einschalten): Ein Rechtsklick auf einen Ordner öffnet ihn in Renovo. Unter Windows 11 steht er unter «Weitere Optionen anzeigen».
@@ -118,6 +119,12 @@ renovo episodes "Dark" --season 1 --output dark.csv
 ```
 
 Speichert die Episodenliste einer Serie; die Dateiendung bestimmt das Format (`.csv`, `.json`, `.md`, `.txt`). Ohne `--output` wird die Liste ausgegeben.
+
+```bash
+renovo identify "F:\Doctor Who" --query "Doctor Who" --year 2005 --season 5
+```
+
+Zeigt am Zeitpunkt der Untertitel, welche Folge jede MKV-Datei enthält, und benennt nichts um. Braucht den OpenSubtitles-Schlüssel (siehe unten). `--references ORDNER` vergleicht stattdessen mit deinen eigenen SRT-Dateien (`S01E02` im Namen).
 
 ```bash
 renovo extract "D:\Downloads" --recursive --delete

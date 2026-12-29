@@ -109,8 +109,21 @@
 
         <div class="list-head">
           <h2 data-i18n="rename.preview"></h2>
+          <button class="btn small" id="identify-open" type="button" aria-controls="identify" aria-expanded="false" data-i18n="identify.button" hidden></button>
           <span class="list-count" id="rename-count" aria-live="polite"></span>
         </div>
+        <form class="identify" id="identify" hidden>
+          <p class="help" data-i18n="identify.lead"></p>
+          <div class="identify-bar">
+            <label for="identify-season" data-i18n="identify.season"></label>
+            <input id="identify-season" type="text" inputmode="numeric" autocomplete="off" aria-describedby="identify-season-help">
+            <button class="btn small primary" id="identify-start" type="submit" data-i18n="identify.start"></button>
+            <button class="btn small" id="identify-stop" type="button" data-i18n="identify.stop" hidden></button>
+            <button class="btn small quiet" id="identify-reset" type="button" data-i18n="identify.reset" hidden></button>
+            <span class="help" id="identify-season-help" data-i18n="identify.season_help"></span>
+          </div>
+          <p class="identify-status" id="identify-status" aria-live="polite" hidden></p>
+        </form>
         <div class="table-wrap" id="drop-rename">
           <div class="empty" id="rename-empty">
             <p class="empty-title" data-i18n="empty.title"></p>

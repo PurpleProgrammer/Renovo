@@ -140,13 +140,14 @@
   ];
   const two = (n) => String(n).padStart(2, '0');
 
-  const preview = ({ mode, files, picks = {}, episodes = {} }) => {
+  const preview = ({ mode, files, picks = {}, episodes = {}, held = [] }) => {
     const seen = new Map();
     const groups = new Map();
     const items = files.map((source) => {
       let row = samples[mode].find((s) => `${dir}/${s[0]}` === source) || [source, '', null, 'no_match'];
       const byHand = mode === 'series' && episodes[source];
       const assigned = byHand && darkEpisodes.find((e) => e.season === byHand.season && e.number === byHand.number);
+      if (held.includes(source) && !assigned) row = [row[0], '', null, 'held'];
       if (assigned) {
         const code = `S${two(assigned.season)}E${two(assigned.number)}`;
         row = [row[0], `Dark ${code}`, `Dark/Staffel ${two(assigned.season)}/Dark - ${code} - ${assigned.title}.mkv`];
@@ -200,6 +201,20 @@
     autostart_set: () => null,
     episodes: () => structuredClone(darkEpisodes),
     episodes_export: () => null,
+    // Files in another order than their names say, one uncertain and one without subtitles.
+    identify_read: () => new Promise((resolve) => setTimeout(() => resolve(600), 150)),
+    identify_stop: () => null,
+    identify_match: (a) => ({
+      files: a.files.map((path, i, all) => {
+        const verdict = i === all.length - 1 && i > 2 ? 'no_times' : i === all.length - 2 && i > 2 ? 'unsure' : 'sure';
+        const number = ((i + 1) % 4) + 1;
+        const known = verdict !== 'no_times';
+        return { path, verdict, season: known ? 1 : null, number: known ? number : null, title: known ? darkTitles[number - 1] : '', score: verdict === 'sure' ? 0.74 - i * 0.06 : 0.17, next: 0.08 };
+      }),
+      compared: 6,
+      trouble: params.has('quota') ? 'subtitle_quota' : null,
+      remaining: params.has('quota') ? 0 : 13,
+    }),
     subtitles_find: () => [`${dir}/Dark.S01E05.mkv`, `${dir}/Heat (1995).mkv`, `${dir}/Urlaub 2019.mp4`],
     subtitle_search: (a) =>
       new Promise((resolve) =>
