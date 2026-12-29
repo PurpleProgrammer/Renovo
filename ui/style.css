@@ -176,6 +176,7 @@ input::placeholder { color: var(--slate); opacity: 0.75; }
 
 /* The list of names */
 .list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 28px 10px; }
+.episode .accept { margin-left: 10px; }
 #identify-open { margin-right: auto; margin-left: 8px; }
 .identify { margin: 0 28px 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--rv-radius); background: var(--rv-raised); }
 .identify .help { margin: 0; max-width: 90ch; }

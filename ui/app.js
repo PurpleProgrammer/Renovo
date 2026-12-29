@@ -218,6 +218,7 @@ function bind() {
     invoke('identify_stop').catch(fail);
     identifyStatus(t('identify.stopping'));
   });
+  $('identify-accept').addEventListener('click', () => acceptContent(guesses()));
   $('identify-reset').addEventListener('click', () => {
     forgetContent();
     refresh();
@@ -2123,9 +2124,10 @@ function episodeLine(item) {
   const content = byHand && state.recognised[item.source];
   const open = state.episodePicker?.source === item.source;
   const wrap = el('div', 'match episode');
-  const label = content ? t('episode.by_content', { n: Math.round(content.score * 100) }) : t(unmatched ? 'episode.choose' : byHand ? 'episode.by_hand' : 'episode.change');
+  const label = content ? t('episode.by_content') : t(unmatched ? 'episode.choose' : byHand ? 'episode.by_hand' : 'episode.change');
   const toggle = el('button', 'match-toggle', label);
   toggle.type = 'button';
+  if (content) toggle.title = contentNumbers(content);
   toggle.setAttribute('aria-expanded', String(open));
   toggle.addEventListener('click', () => {
     state.episodePicker = open ? null : { source: item.source, id, season: item.episode?.season ?? state.recognised[item.source]?.season ?? null };
@@ -2133,6 +2135,12 @@ function episodeLine(item) {
     renderRows();
   });
   wrap.append(toggle);
+  if (isHeld(item) && state.recognised[item.source]?.season != null) {
+    const accept = el('button', 'btn small accept', t('identify.accept'));
+    accept.type = 'button';
+    accept.addEventListener('click', () => acceptContent([item.source]));
+    wrap.append(accept);
+  }
   if (open) wrap.append(episodePicker(item));
   return wrap;
 }
@@ -2241,6 +2249,8 @@ const isHeld = (item) => item.detail.startsWith('content_');
 // Files whose content was looked at without a sure result and that nobody assigned an episode.
 const heldFiles = () => Object.keys(state.recognised).filter((path) => !(path in state.episodePicks));
 
+const contentNumbers = (found) => t('identify.numbers', { n: Math.round(found.score * 100), m: Math.round(found.next * 100) });
+
 function heldDetail(item) {
   // A subtitle waits with its video.
   const found = state.recognised[item.source] || state.recognised[item.follows];
@@ -2248,6 +2258,20 @@ function heldDetail(item) {
   if (found.season == null) return 'content_unknown';
   const name = [episodeCode(found.season, found.number), found.title].filter(Boolean).join(' ');
   return `${found.verdict === 'twice' ? 'content_twice' : 'content_unsure'}:${name}`;
+}
+
+// Files with an uncertain guess. Of two files with the same content only the user can choose one.
+const guesses = () => heldFiles().filter((path) => state.recognised[path].verdict === 'unsure' && state.recognised[path].season != null);
+
+// Assigns the episodes that were only guessed, as if chosen by hand.
+function acceptContent(paths) {
+  for (const path of paths) {
+    const { season, number } = state.recognised[path];
+    state.episodePicks[path] = { season, number };
+    delete state.recognised[path];
+  }
+  state.episodePicker = null;
+  refresh();
 }
 
 // Drops the results and the episodes that were assigned by them.
@@ -2342,6 +2366,9 @@ function renderIdentify() {
   $('identify-start').hidden = box.busy;
   $('identify-stop').hidden = !box.busy;
   $('identify-stop').disabled = box.stop;
+  const open = guesses().length;
+  $('identify-accept').hidden = box.busy || !open;
+  $('identify-accept').textContent = t('identify.accept_all', { n: open });
   $('identify-reset').hidden = box.busy || !Object.keys(state.recognised).length;
   $('identify-status').textContent = box.status;
   $('identify-status').hidden = !box.status;
@@ -2504,6 +2531,8 @@ function renderRows() {
       else if (hasText(`matched.${item.matched}`)) newCell.append(el('div', 'sub', t(`matched.${item.matched}`)));
     } else if (item.status === 'no_match') {
       newCell.append(el('div', 'reason', explain(item.detail)));
+      const content = isHeld(item) && state.recognised[item.source];
+      if (content && content.season != null) newCell.append(el('div', 'sub', contentNumbers(content)));
       if (item.matched && !hasText(`matched.${item.matched}`)) newCell.append(el('div', 'sub', item.matched));
     } else {
       newCell.append(el('div', 'name new', '…'));

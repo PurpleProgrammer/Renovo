@@ -16,9 +16,11 @@ const MAX_SHIFT: f64 = 180.0;
 const STEP: f64 = 0.1;
 /// Files with fewer lines, such as trailers, are not judged.
 pub const MIN_LINES: usize = 40;
-/// From this score on, and this much ahead of the next episode, a match is sure.
-const SURE: f64 = 0.25;
-const AHEAD: f64 = 2.0;
+/// From this score on, and this much ahead of the next episode, a match is
+/// sure. Wrong episodes reach 0.12 at most, however many lines they have, and
+/// lie within 1.4 times of each other.
+const SURE: f64 = 0.18;
+const AHEAD: f64 = 1.6;
 
 /// The speeds a picture is shown at: 25, 24 and 23.976 frames per second.
 /// A disc and a reference for the same episode may differ in them.
@@ -285,6 +287,20 @@ mod tests {
             assert_eq!(found.verdict, Verdict::Sure, "{found:?}");
             assert!((found.fit.speed - slow).abs() < 1e-9);
             assert!((found.fit.shift - 11.3).abs() < 0.4, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_reference_that_splits_the_lines_differently_is_enough() {
+        let references: Vec<Vec<f64>> = (0..13).map(episode).collect();
+        let files: Vec<Vec<Vec<f64>>> = references
+            .iter()
+            .zip(0..)
+            .map(|(lines, seed)| vec![retold(lines, seed, 0.8, 0.5)])
+            .collect();
+        for (wanted, found) in assign(&files, &references).iter().enumerate() {
+            assert_eq!(found.episode, Some(wanted));
+            assert_eq!(found.verdict, Verdict::Sure, "{found:?}");
         }
     }
 
