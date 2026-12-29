@@ -17,6 +17,7 @@ pub mod media;
 pub mod music;
 pub mod parse;
 pub mod provider;
+pub mod recognise;
 pub mod releases;
 pub mod rules;
 pub mod settings;

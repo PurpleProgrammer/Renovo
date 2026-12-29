@@ -1217,17 +1217,34 @@ fn mark_conflicts(items: &mut [Item]) {
             *counts.entry(key_of(t)).or_default() += 1;
         }
     }
-    for item in items.iter_mut() {
-        if item.status != Status::Ok {
-            continue;
+    for item in items.iter_mut().filter(|i| i.status == Status::Ok) {
+        if let Some(target) = &item.target {
+            if counts.get(&key_of(target)).copied().unwrap_or(0) > 1 {
+                item.status = Status::Conflict;
+                item.detail = "duplicate_target".into();
+            }
         }
-        let Some(target) = &item.target else { continue };
-        if counts.get(&key_of(target)).copied().unwrap_or(0) > 1 {
-            item.status = Status::Conflict;
-            item.detail = "duplicate_target".into();
-        } else if key_of(target) != key_of(&item.source) && target.exists() {
-            item.status = Status::Conflict;
-            item.detail = "target_exists".into();
+    }
+    // A name that another file of the list gives up is free, so files can
+    // swap names. One that keeps its name after all may hold up the next.
+    loop {
+        let leaving: HashSet<String> = items
+            .iter()
+            .filter(|i| i.status == Status::Ok)
+            .map(|i| key_of(&i.source))
+            .collect();
+        let mut held_up = false;
+        for item in items.iter_mut().filter(|i| i.status == Status::Ok) {
+            let Some(target) = &item.target else { continue };
+            let key = key_of(target);
+            if key != key_of(&item.source) && !leaving.contains(&key) && target.exists() {
+                item.status = Status::Conflict;
+                item.detail = "target_exists".into();
+                held_up = true;
+            }
+        }
+        if !held_up {
+            break;
         }
     }
 }
@@ -1477,6 +1494,36 @@ mod tests {
         let unknown = FakeHttp::new(vec![("api.acoustid.org", json!({ "results": [] }))]);
         let items = preview(&req, &unknown).unwrap();
         assert_eq!(items[0].detail, "not_recognised");
+    }
+
+    #[test]
+    fn a_name_that_another_file_gives_up_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = |moves: &[(&str, &str, Status)]| -> Vec<Item> {
+            moves
+                .iter()
+                .map(|(from, to, status)| Item {
+                    source: touch(dir.path(), from),
+                    target: Some(dir.path().join(to)),
+                    status: *status,
+                    detail: String::new(),
+                    matched: String::new(),
+                    group: String::new(),
+                    follows: None,
+                    episode: None,
+                })
+                .collect()
+        };
+        use Status::*;
+        let mut items = files(&[("a", "b", Ok), ("b", "a", Ok), ("c", "d", Ok)]);
+        mark_conflicts(&mut items);
+        assert!(items.iter().all(|i| i.status == Ok));
+
+        // d is uncertain and stays, so c keeps its name, and so does e.
+        let mut items = files(&[("e", "c", Ok), ("c", "d", Ok), ("d", "x", Unsure)]);
+        mark_conflicts(&mut items);
+        let status: Vec<Status> = items.iter().map(|i| i.status).collect();
+        assert_eq!(status, [Conflict, Conflict, Unsure]);
     }
 
     #[test]

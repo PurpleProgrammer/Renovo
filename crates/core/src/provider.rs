@@ -284,6 +284,16 @@ impl Lookup<'_> {
             .map(String::from)
     }
 
+    /// The number of a series at IMDb, where TVmaze knows it (`tt0436992` is 436992).
+    pub fn imdb_id(&self, tvmaze_id: u64) -> Result<Option<u64>, Error> {
+        let json = self
+            .http
+            .get(&format!("{TVMAZE}/shows/{tvmaze_id}"), None)?;
+        Ok(json["externals"]["imdb"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("tt")?.parse().ok()))
+    }
+
     /// Every episode of the series, for names that give no season.
     pub fn all_episodes(&self, series_id: u64) -> Result<Vec<Episode>, Error> {
         match self.source {

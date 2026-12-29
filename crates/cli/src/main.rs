@@ -7,14 +7,15 @@ use file_renamer_core::checksum::{self, Algo, Verdict};
 use file_renamer_core::engine::{self, Group, Item, Mode, Request, Status};
 use file_renamer_core::episodes::{self, ListFormat};
 use file_renamer_core::history::{self, Action, OnConflict};
-use file_renamer_core::identify::{self, Verdict as Found};
+use file_renamer_core::identify::Verdict as Match;
 use file_renamer_core::loudness::{self, Ffmpeg, Measured, Method, Peaks, Scope};
 use file_renamer_core::parse;
-use file_renamer_core::provider::{Lookup, Source, UreqHttp};
+use file_renamer_core::provider::{Episode, Lookup, Source, UreqHttp};
+use file_renamer_core::recognise::{self, Reference};
 use file_renamer_core::rules::{CaseMode, Position, Rule};
 use file_renamer_core::settings;
 use file_renamer_core::subtitle_times;
-use file_renamer_core::subtitles::{self, EpisodeOf, Session, UreqNet};
+use file_renamer_core::subtitles::{self, Session, UreqNet};
 use file_renamer_core::track_presets::{self, Others, Preset, Rule as TrackRule};
 use file_renamer_core::tracks::{self, Kind, Outcome, Tools, Track, Wanted};
 use file_renamer_core::watch::{self, Watch, Watcher};
@@ -924,6 +925,7 @@ fn explain(detail: &str) -> String {
         "no_tags" => "the file has no tags; with an AcoustID key it is recognised by its sound (renovo config set acoustid-key <KEY>)".into(),
         "not_recognised" => "the file has no tags, and AcoustID does not know its sound".into(),
         "acoustid_key_rejected" => "AcoustID rejected the request; check the key".into(),
+        "no_times" => "too few subtitles to tell".into(),
         "unreadable" => "the file could not be read".into(),
         "no_date" => "no date found".into(),
         "empty_name" => "the new name would be empty".into(),
@@ -1155,135 +1157,71 @@ fn fetch_subtitles(args: SubtitlesArgs) -> Result<ExitCode, String> {
     })
 }
 
-/// A subtitle whose episode is known.
-struct Reference {
-    season: u32,
-    number: u32,
-    title: String,
-    starts: Vec<f64>,
-}
-
-/// Whether a track's language, `eng` or `en-GB`, is the one meant by `en`.
-fn speaks(track: &str, wanted: &str) -> bool {
-    const LONG: [(&str, &[&str]); 6] = [
-        ("en", &["eng"]),
-        ("de", &["ger", "deu"]),
-        ("fr", &["fre", "fra"]),
-        ("it", &["ita"]),
-        ("es", &["spa"]),
-        ("nl", &["dut", "nld"]),
-    ];
-    let track = track.to_lowercase();
-    track.split('-').next() == Some(wanted)
-        || LONG
-            .iter()
-            .any(|(short, long)| *short == wanted && long.contains(&track.as_str()))
-}
-
 fn identify_files(args: IdentifyArgs) -> Result<ExitCode, String> {
     let saved = settings::load();
     let files = tracks::find(&absolute(&args.paths), args.recursive);
     if files.is_empty() {
         return Err("No MKV files found.".into());
     }
-    let mut times = Vec::new();
-    let mut english = false;
     for (index, file) in files.iter().enumerate() {
         eprintln!("Reading {}/{}: {}", index + 1, files.len(), name(file));
-        let found = subtitle_times::read(file).unwrap_or_else(|reason| {
-            eprintln!("    {}", explain(&reason));
-            Vec::new()
-        });
-        for track in &found {
-            eprintln!(
-                "    track {}  {}  {} lines  {}",
-                track.track,
-                track.language,
-                track.starts.len(),
-                track.name
-            );
+        match recognise::times(file) {
+            Ok(found) => {
+                for track in found {
+                    let lines = track.starts.len();
+                    eprintln!("    {}  {lines} lines  {}", track.language, track.name);
+                }
+            }
+            Err(reason) => eprintln!("    {}", explain(&reason)),
         }
-        english |= found
-            .iter()
-            .any(|t| speaks(&t.language, "en") && t.starts.len() >= identify::MIN_LINES);
-        times.push(found.into_iter().map(|t| t.starts).collect::<Vec<_>>());
     }
-    if times
-        .iter()
-        .flatten()
-        .all(|t| t.len() < identify::MIN_LINES)
-    {
-        return Err("None of the files has enough subtitles to compare.".into());
-    }
-    let named: Vec<parse::ParsedName> = files
-        .iter()
-        .map(|file| {
-            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-            parse::parse_series_name(&stem)
-        })
-        .collect();
-    let mut trouble = None;
-    let references = match &args.references {
-        Some(folder) => local_references(folder)?,
+    let (found, compared) = match &args.references {
+        Some(folder) => {
+            let references = local_references(folder)?;
+            if references.is_empty() {
+                return Err("The folder holds no SRT files with S01E02 in their names.".into());
+            }
+            (recognise::compare(&files, &references), references.len())
+        }
         None => {
-            let lang = match &args.lang {
-                Some(lang) => lang.trim().to_lowercase(),
-                None if english => "en".into(),
-                None => saved
-                    .wanted_subtitles()
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "en".into()),
-            };
-            online_references(&args, &saved, &lang, &named, &times, &mut trouble)?
+            let outcome = online_comparison(&args, &saved, &files)?;
+            if let Some(reason) = &outcome.trouble {
+                eprintln!(
+                    "Not all subtitles could be fetched: {}",
+                    explain_subtitles(reason)
+                );
+                eprintln!("What was fetched is kept; run the command again to go on from there.");
+            }
+            if let Some(left) = outcome.remaining {
+                eprintln!("{left} downloads left today at OpenSubtitles.");
+            }
+            (outcome.files, outcome.compared)
         }
     };
-    if let Some(reason) = &trouble {
-        eprintln!("Not all subtitles could be fetched: {reason}");
-        eprintln!("What was fetched is kept; run the command again to go on from there.");
-    }
-    if references.is_empty() {
-        return Err("There are no subtitles to compare with.".into());
-    }
-    let starts: Vec<Vec<f64>> = references.iter().map(|r| r.starts.clone()).collect();
-    let matches = identify::assign(&times, &starts);
     println!();
-    let code = |season: u32, number: u32| format!("S{season:02}E{number:02}");
-    let mut sure = 0;
-    for ((file, found), named) in files.iter().zip(&matches).zip(&named) {
-        println!("  {}", name(file));
-        let Some(best) = found.episode.map(|e| &references[e]) else {
-            println!("    ?  too few subtitles to tell");
+    for file in &found {
+        println!("  {}", name(&file.path));
+        let (Some(season), Some(number)) = (file.season, file.number) else {
+            println!("    ?  {}", explain("no_times"));
             continue;
         };
-        let what = format!("{} {}", code(best.season, best.number), best.title);
-        let numbers = format!(
-            "fits {:.0} %, next best {:.0} %, shift {:+.1} s, speed {:.3}",
-            found.fit.score * 100.0,
-            found.next * 100.0,
-            found.fit.shift,
-            found.fit.speed
-        );
-        match found.verdict {
-            Found::Sure => {
-                sure += 1;
-                let differs = match (named.season, named.episode) {
-                    (Some(s), Some(e)) if (s, e) != (best.season, best.number) => {
-                        format!("  (named {})", code(s, e))
-                    }
-                    _ => String::new(),
-                };
-                println!("    -> {}{differs}", what.trim());
-            }
-            Found::Twice => println!("    !  {}, like another file", what.trim()),
-            _ => println!("    ?  uncertain, perhaps {}", what.trim()),
+        let what = format!("S{season:02}E{number:02} {}", file.title);
+        let what = what.trim();
+        match file.verdict {
+            Match::Sure => println!("    -> {what}"),
+            Match::Twice => println!("    !  {what}, like another file"),
+            _ => println!("    ?  uncertain, perhaps {what}"),
         }
-        println!("       {numbers}");
+        println!(
+            "       fits {:.0} %, next best {:.0} %",
+            file.score * 100.0,
+            file.next * 100.0
+        );
     }
+    let sure = found.iter().filter(|f| f.verdict == Match::Sure).count();
     println!(
-        "\n{sure} of {} files recognised, compared with {} episodes. Nothing was renamed.",
-        files.len(),
-        references.len()
+        "\n{sure} of {} files recognised, compared with {compared} episodes. Nothing was renamed.",
+        files.len()
     );
     Ok(if sure == files.len() {
         ExitCode::SUCCESS
@@ -1325,141 +1263,71 @@ fn local_references(folder: &Path) -> Result<Vec<Reference>, String> {
     Ok(list)
 }
 
-/// Fetches a subtitle for one episode after the other until every file is
-/// recognised. They are kept, because the account allows few downloads a day.
-/// `trouble` says why it ended early.
-fn online_references(
+/// Compares the files with subtitles from OpenSubtitles.
+fn online_comparison(
     args: &IdentifyArgs,
     saved: &settings::Settings,
-    lang: &str,
-    named: &[parse::ParsedName],
-    times: &[Vec<Vec<f64>>],
-    trouble: &mut Option<String>,
-) -> Result<Vec<Reference>, String> {
+    files: &[PathBuf],
+) -> Result<recognise::Outcome, String> {
     let title = args
         .query
         .clone()
-        .or_else(|| named.first().map(|n| n.title.clone()))
-        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            let stem = files.first()?.file_stem()?.to_string_lossy();
+            Some(parse::parse_series_name(&stem).title)
+        })
+        .filter(|title| !title.is_empty())
         .ok_or("Name the series with --query.")?;
-    let key = Some(saved.tmdb_key.clone()).filter(|key| !key.is_empty());
-    let source = if key.is_some() {
-        Source::Tmdb
-    } else {
-        Source::Tvmaze
-    };
     let http = UreqHttp::default();
     let lookup = Lookup {
         http: &http,
-        source,
-        api_key: key,
+        source: saved.series_source,
+        api_key: Some(saved.tmdb_key.clone()).filter(|key| !key.is_empty()),
         language: saved.language.clone(),
     };
-    let found = lookup
+    let series = lookup
         .search_series(&title, args.year)
-        .map_err(|e| explain(&e.to_string()))?;
-    let series = found
-        .first()
+        .map_err(|e| explain(&e.to_string()))?
+        .into_iter()
+        .next()
         .ok_or_else(|| format!("No series found for \"{title}\"."))?;
     let year = series.year.map(|y| format!(" ({y})")).unwrap_or_default();
-    eprintln!("Series: {}{year}, subtitles: {lang}", series.name);
-
-    let in_names: Vec<(u32, u32)> = named
-        .iter()
-        .filter_map(|n| Some((n.season?, n.episode?)))
-        .collect();
-    let mut seasons: Vec<u32> = if args.season.is_empty() {
-        in_names.iter().map(|(season, _)| *season).collect()
-    } else {
-        args.season.clone()
+    eprintln!("Series: {}{year}", series.name);
+    let job = recognise::Job {
+        files: files.to_vec(),
+        series: series.id,
+        seasons: args.season.clone(),
+        language: args.lang.clone(),
+        fallback: saved
+            .wanted_subtitles()
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
+        folder: history::home().join("references"),
     };
-    seasons.sort_unstable();
-    seasons.dedup();
-    if seasons.is_empty() {
-        return Err("Name the season with --season, e.g. --season 1".into());
-    }
-    let mut episodes = lookup
-        .episodes(series.id, &seasons)
-        .map_err(|e| explain(&e.to_string()))?;
-    let expected =
-        |e: &file_renamer_core::provider::Episode| in_names.contains(&(e.season, e.number));
-    episodes.retain(|e| {
-        seasons.contains(&e.season) && (e.season != 0 || args.season.contains(&0) || expected(e))
-    });
-    // What the names say is the best guess for where to begin.
-    episodes.sort_by_key(|e| (!expected(e), e.season == 0, e.season, e.number));
-
-    let tmdb_id = (source == Source::Tmdb).then_some(series.id);
-    let folder = history::home()
-        .join("references")
-        .join(format!("{source:?}-{}", series.id).to_lowercase());
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let account = saved.subtitle_account();
     let net = UreqNet::default();
-    let mut session = Session::default();
-    let mut list: Vec<Reference> = Vec::new();
-    for episode in &episodes {
-        let code = format!("S{:02}E{:02}", episode.season, episode.number);
-        let path = folder.join(format!("{code}.{lang}.srt"));
-        let data = match std::fs::read(&path) {
-            Ok(data) => data,
-            // Without access or allowance the others fare no better, but
-            // those that were kept can still be used.
-            Err(_) if trouble.is_some() => continue,
-            Err(_) => {
-                let wanted = EpisodeOf {
-                    series: &series.name,
-                    tmdb_id,
-                    season: episode.season,
-                    number: episode.number,
-                };
-                let fetched = session.open(&net, &account).and_then(|()| {
-                    // The service allows only a few requests per second.
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    let langs = [lang.to_string()];
-                    let offers =
-                        subtitles::search_episode(&net, &account, &session, &wanted, &langs)?;
-                    match offers.iter().find(|offer| offer.fits) {
-                        Some(best) => {
-                            subtitles::fetch(&net, &account, &session, best.file_id).map(Some)
-                        }
-                        None => Ok(None),
-                    }
-                });
-                match fetched {
-                    Ok(Some((data, left))) => {
-                        let left = left.map(|n| format!(", {n} downloads left today"));
-                        eprintln!("  {code}: fetched{}", left.unwrap_or_default());
-                        std::fs::write(&path, &data)
-                            .map_err(|e| format!("{}: {e}", path.display()))?;
-                        data
-                    }
-                    Ok(None) => {
-                        eprintln!("  {code}: no subtitles on offer");
-                        continue;
-                    }
-                    Err(reason) => {
-                        *trouble = Some(explain_subtitles(&reason));
-                        continue;
-                    }
-                }
-            }
-        };
-        list.push(Reference {
-            season: episode.season,
-            number: episode.number,
-            title: episode.title.clone(),
-            starts: subtitle_times::of_srt(&data),
-        });
-        let starts: Vec<Vec<f64>> = list.iter().map(|r| r.starts.clone()).collect();
-        let done = identify::assign(times, &starts)
-            .iter()
-            .all(|m| matches!(m.verdict, Found::Sure | Found::NoTimes));
-        if done {
-            break;
+    let account = saved.subtitle_account();
+    let mut open = || {
+        let mut session = Session::default();
+        session.open(&net, &account)?;
+        Ok((account.clone(), session))
+    };
+    let mut progress = |episode: &Episode, _: usize, _: usize| {
+        eprintln!(
+            "Comparing with S{:02}E{:02} {}",
+            episode.season, episode.number, episode.title
+        );
+        true
+    };
+    recognise::recognise(&lookup, &net, &mut open, &job, &mut progress).map_err(|reason| {
+        match reason.as_str() {
+            "no_season" => "Name the season with --season, e.g. --season 1".into(),
+            "no_references" => "OpenSubtitles has no subtitles for these episodes.".into(),
+            "no_times" => "None of the files has enough subtitles to compare.".into(),
+            code if code.starts_with("subtitle_") => explain_subtitles(code),
+            code => explain(code),
         }
-    }
-    Ok(list)
+    })
 }
 
 fn episode_list(args: EpisodesArgs) -> Result<ExitCode, String> {

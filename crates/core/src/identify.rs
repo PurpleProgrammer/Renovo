@@ -121,7 +121,7 @@ pub enum Verdict {
     Sure,
     /// The best episode is not clearly ahead, or fits poorly.
     Unsure,
-    /// Another file fits the same episode better or as well.
+    /// Another file is surely the same episode.
     Twice,
     /// No subtitles, or too few to judge by.
     NoTimes,
@@ -137,66 +137,92 @@ pub struct Match {
     pub verdict: Verdict,
 }
 
-/// Compares every file with every reference. A file gives the times of each
-/// of its subtitle tracks; the best one counts.
-pub fn assign(files: &[Vec<Vec<f64>>], references: &[Vec<f64>]) -> Vec<Match> {
-    let mut matches: Vec<Match> = files
-        .iter()
-        .map(|tracks| {
-            if tracks.iter().all(|track| track.len() < MIN_LINES) {
-                return Match {
-                    episode: None,
-                    fit: Fit::default(),
-                    next: 0.0,
-                    verdict: Verdict::NoTimes,
-                };
-            }
-            let mut fits: Vec<(usize, Fit)> = references
+/// Files and how well each reference that was added so far fits them.
+pub struct Comparison {
+    /// Per file the times of each of its subtitle tracks.
+    files: Vec<Vec<Vec<f64>>>,
+    fits: Vec<Vec<Fit>>,
+}
+
+impl Comparison {
+    pub fn new(files: Vec<Vec<Vec<f64>>>) -> Self {
+        let fits = vec![Vec::new(); files.len()];
+        Comparison { files, fits }
+    }
+
+    /// Compares every file with one more reference; the best track counts.
+    pub fn add(&mut self, reference: &[f64]) {
+        for (tracks, fits) in self.files.iter().zip(&mut self.fits) {
+            let best = tracks
                 .iter()
-                .enumerate()
-                .map(|(index, reference)| {
-                    let best = tracks
-                        .iter()
-                        .map(|track| fit(track, reference))
-                        .max_by(|a, b| a.score.total_cmp(&b.score));
-                    (index, best.unwrap_or_default())
-                })
-                .collect();
-            fits.sort_by(|(_, a), (_, b)| b.score.total_cmp(&a.score));
-            let (episode, best) = fits
-                .first()
-                .filter(|(_, best)| best.score > 0.0)
-                .map_or((None, Fit::default()), |(index, best)| {
-                    (Some(*index), *best)
-                });
-            let next = fits.get(1).map_or(0.0, |(_, fit)| fit.score);
-            let sure = best.score >= SURE && best.score >= next * AHEAD;
-            Match {
-                episode,
-                fit: best,
-                next,
-                verdict: if sure { Verdict::Sure } else { Verdict::Unsure },
-            }
-        })
-        .collect();
-    // Two files that are the same episode: a person has to say which to keep.
-    let claims: Vec<usize> = matches
-        .iter()
-        .filter(|m| m.verdict == Verdict::Sure)
-        .filter_map(|m| m.episode)
-        .collect();
-    for found in &mut matches {
-        let claimed = |e| claims.iter().filter(|c| **c == e).count() > 1;
-        if found.verdict == Verdict::Sure && found.episode.is_some_and(claimed) {
-            found.verdict = Verdict::Twice;
+                .map(|track| fit(track, reference))
+                .max_by(|a, b| a.score.total_cmp(&b.score));
+            fits.push(best.unwrap_or_default());
         }
     }
-    matches
+
+    /// Whether more references could tell anything new.
+    pub fn settled(&self) -> bool {
+        self.matches()
+            .iter()
+            .all(|m| matches!(m.verdict, Verdict::Sure | Verdict::NoTimes))
+    }
+
+    /// The episode each file fits best, as the number of its reference.
+    pub fn matches(&self) -> Vec<Match> {
+        let mut matches: Vec<Match> = self
+            .files
+            .iter()
+            .zip(&self.fits)
+            .map(|(tracks, fits)| judge(tracks, fits))
+            .collect();
+        // Two files that are the same episode: a person has to say which to keep.
+        let claims: Vec<usize> = matches
+            .iter()
+            .filter(|m| m.verdict == Verdict::Sure)
+            .filter_map(|m| m.episode)
+            .collect();
+        for found in &mut matches {
+            let claimed = |e| claims.iter().filter(|c| **c == e).count() > 1;
+            if found.verdict == Verdict::Sure && found.episode.is_some_and(claimed) {
+                found.verdict = Verdict::Twice;
+            }
+        }
+        matches
+    }
+}
+
+fn judge(tracks: &[Vec<f64>], fits: &[Fit]) -> Match {
+    if tracks.iter().all(|track| track.len() < MIN_LINES) {
+        return Match {
+            episode: None,
+            fit: Fit::default(),
+            next: 0.0,
+            verdict: Verdict::NoTimes,
+        };
+    }
+    let mut order: Vec<usize> = (0..fits.len()).filter(|i| fits[*i].score > 0.0).collect();
+    order.sort_by(|a, b| fits[*b].score.total_cmp(&fits[*a].score));
+    let best = order.first().map(|i| fits[*i]).unwrap_or_default();
+    let next = order.get(1).map_or(0.0, |i| fits[*i].score);
+    let sure = best.score >= SURE && best.score >= next * AHEAD;
+    Match {
+        episode: order.first().copied(),
+        fit: best,
+        next,
+        verdict: if sure { Verdict::Sure } else { Verdict::Unsure },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assign(files: &[Vec<Vec<f64>>], references: &[Vec<f64>]) -> Vec<Match> {
+        let mut comparison = Comparison::new(files.to_vec());
+        references.iter().for_each(|r| comparison.add(r));
+        comparison.matches()
+    }
 
     /// Small and repeatable, which is all a test needs of chance.
     struct Dice(u64);

@@ -329,12 +329,19 @@ pub fn search(
     Ok(offers(&answer, &name, wanted))
 }
 
+/// The number of a series at a database that OpenSubtitles knows too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesId {
+    Tmdb(u64),
+    Imdb(u64),
+}
+
 /// An episode that subtitles are looked for without a video at hand.
 #[derive(Debug, Clone)]
 pub struct EpisodeOf<'a> {
     pub series: &'a str,
-    /// The series at TMDb; tells it from others of the same name.
-    pub tmdb_id: Option<u64>,
+    /// Tells the series from others of the same name.
+    pub id: Option<SeriesId>,
     pub season: u32,
     pub number: u32,
 }
@@ -350,8 +357,9 @@ pub fn search_episode(
     let mut bearer = String::new();
     let mut sorted = wanted.to_vec();
     sorted.sort();
-    let series = match episode.tmdb_id {
-        Some(id) => format!("parent_tmdb_id={id}"),
+    let series = match episode.id {
+        Some(SeriesId::Tmdb(id)) => format!("parent_tmdb_id={id}"),
+        Some(SeriesId::Imdb(id)) => format!("parent_imdb_id={id}"),
         None => format!("query={}", encode(&episode.series.to_lowercase())),
     };
     let url = format!(
@@ -369,7 +377,7 @@ pub fn search_episode(
         words: Vec::new(),
     };
     let mut found = offers(&answer, &name, wanted);
-    if episode.tmdb_id.is_some() {
+    if episode.id.is_some() {
         // Asked for by its id, it is the right series under any name.
         found.iter_mut().for_each(|f| f.fits = true);
     }
@@ -663,7 +671,7 @@ mod tests {
         let net = FakeNet::default();
         let mut episode = EpisodeOf {
             series: "Dark & Co",
-            tmdb_id: Some(70523),
+            id: Some(SeriesId::Tmdb(70523)),
             season: 1,
             number: 5,
         };
@@ -672,7 +680,7 @@ mod tests {
         let found = search_episode(&net, &account(), &session, &episode, &wanted).unwrap();
         assert!(found.iter().all(|f| f.fits));
         assert_eq!(found[0].language, "en");
-        episode.tmdb_id = None;
+        episode.id = None;
         search_episode(&net, &account(), &session, &episode, &wanted).unwrap();
         let calls = net.calls.lock().unwrap();
         assert!(calls[0].contains(
