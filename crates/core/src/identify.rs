@@ -155,11 +155,18 @@ impl Comparison {
     /// Compares every file with one more reference; the best track counts.
     pub fn add(&mut self, reference: &[f64]) {
         for (tracks, fits) in self.files.iter().zip(&mut self.fits) {
-            let best = tracks
-                .iter()
-                .map(|track| fit(track, reference))
-                .max_by(|a, b| a.score.total_cmp(&b.score));
-            fits.push(best.unwrap_or_default());
+            fits.push(best_track(tracks, reference));
+        }
+    }
+
+    /// Compares every file with another subtitle for the same episode as the
+    /// reference with this number; the better one counts.
+    pub fn improve(&mut self, number: usize, reference: &[f64]) {
+        for (tracks, fits) in self.files.iter().zip(&mut self.fits) {
+            let other = best_track(tracks, reference);
+            if other.score > fits[number].score {
+                fits[number] = other;
+            }
         }
     }
 
@@ -190,8 +197,30 @@ impl Comparison {
                 found.verdict = Verdict::Twice;
             }
         }
+        // An episode that another file surely is makes a poor guess.
+        for (found, fits) in matches.iter_mut().zip(&self.fits) {
+            if found.verdict != Verdict::Unsure {
+                continue;
+            }
+            let free = (0..fits.len())
+                .filter(|e| fits[*e].score > 0.0 && !claims.contains(e))
+                .max_by(|a, b| fits[*a].score.total_cmp(&fits[*b].score));
+            if found.episode.is_some_and(|e| claims.contains(&e)) {
+                found.episode = free;
+                found.next = found.fit.score;
+                found.fit = free.map(|e| fits[e]).unwrap_or_default();
+            }
+        }
         matches
     }
+}
+
+fn best_track(tracks: &[Vec<f64>], reference: &[f64]) -> Fit {
+    tracks
+        .iter()
+        .map(|track| fit(track, reference))
+        .max_by(|a, b| a.score.total_cmp(&b.score))
+        .unwrap_or_default()
 }
 
 fn judge(tracks: &[Vec<f64>], fits: &[Fit]) -> Match {
@@ -312,6 +341,23 @@ mod tests {
             assert_eq!(found.verdict, Verdict::Unsure, "{found:?}");
             assert!(found.fit.score < 0.15, "{found:?}");
         }
+    }
+
+    #[test]
+    fn another_subtitle_can_settle_what_the_first_could_not() {
+        let episodes: Vec<Vec<f64>> = (0..3).map(episode).collect();
+        let files = vec![vec![episodes[0].clone()], vec![episodes[1].clone()]];
+        let mut comparison = Comparison::new(files);
+        comparison.add(&episodes[0]);
+        // This one was made for something else.
+        comparison.add(&episode(50));
+        let found = comparison.matches();
+        assert_eq!(found[1].verdict, Verdict::Unsure);
+        // The first file is episode 0 for sure, so the second is not.
+        assert_ne!(found[1].episode, Some(0));
+        comparison.improve(1, &episodes[1]);
+        assert!(comparison.settled());
+        assert_eq!(comparison.matches()[1].episode, Some(1));
     }
 
     #[test]

@@ -17,6 +17,10 @@ use std::time::{Duration, SystemTime};
 
 /// The service allows only a few requests per second.
 const PAUSE: Duration = Duration::from_millis(300);
+/// For files that stay uncertain: how many other subtitles are tried per
+/// episode, and how many downloads that may take in all.
+const MORE_PER_EPISODE: usize = 2;
+const MORE_DOWNLOADS: usize = 6;
 
 type Stamp = (PathBuf, u64, Option<SystemTime>);
 
@@ -178,94 +182,182 @@ pub fn recognise(
             .flatten()
             .map(SeriesId::Imdb),
     };
-    let folder = job
-        .folder
-        .join(format!("{:?}-{}", lookup.source, job.series).to_lowercase());
+    let mut shelf = Shelf {
+        folder: job
+            .folder
+            .join(format!("{:?}-{}", lookup.source, job.series).to_lowercase()),
+        net,
+        open,
+        access: None,
+        series: &series.name,
+        id,
+        language,
+        trouble: None,
+        remaining: None,
+        fetched: 0,
+    };
 
-    let mut outcome = Outcome::default();
-    let mut access = None;
     let mut comparison = Comparison::new(starts);
     let mut references: Vec<Reference> = Vec::new();
     for (done, episode) in episodes.iter().enumerate() {
         if !progress(episode, done, episodes.len()) {
             return Err("cancelled".into());
         }
-        let name = format!(
-            "S{:02}E{:02}.{language}.srt",
-            episode.season, episode.number
-        );
-        let path = folder.join(name);
+        if let Some(starts) = shelf.starts(episode, 0) {
+            add(&mut comparison, &mut references, episode, starts);
+        }
+        if comparison.settled() {
+            break;
+        }
+    }
+    // What is still open may have been compared with a poor subtitle, or one
+    // made for another episode: look at others for the episodes that are left.
+    let first_round = shelf.fetched;
+    'more: for rank in 1..=MORE_PER_EPISODE {
+        for episode in left_over(&episodes, &comparison, &references) {
+            if comparison.settled() || shelf.fetched >= first_round + MORE_DOWNLOADS {
+                break 'more;
+            }
+            if !progress(episode, episodes.len() - 1, episodes.len()) {
+                return Err("cancelled".into());
+            }
+            if let Some(starts) = shelf.starts(episode, rank) {
+                add(&mut comparison, &mut references, episode, starts);
+            }
+        }
+    }
+    if references.is_empty() {
+        return Err(shelf.trouble.unwrap_or_else(|| "no_references".into()));
+    }
+    Ok(Outcome {
+        compared: references.len(),
+        files: results(&job.files, &comparison, &references),
+        trouble: shelf.trouble.filter(|_| !comparison.settled()),
+        remaining: shelf.remaining,
+    })
+}
+
+/// Takes the times of a reference in; a second one for the same episode
+/// stands beside the first.
+fn add(
+    comparison: &mut Comparison,
+    references: &mut Vec<Reference>,
+    episode: &Episode,
+    starts: Vec<f64>,
+) {
+    let same = |r: &Reference| (r.season, r.number) == (episode.season, episode.number);
+    if let Some(number) = references.iter().position(same) {
+        comparison.improve(number, &starts);
+        return;
+    }
+    comparison.add(&starts);
+    references.push(Reference {
+        season: episode.season,
+        number: episode.number,
+        title: episode.title.clone(),
+        starts,
+    });
+}
+
+/// The episodes no file surely is, those next to recognised ones first,
+/// because a disc holds episodes that follow each other.
+fn left_over<'a>(
+    episodes: &'a [Episode],
+    comparison: &Comparison,
+    references: &[Reference],
+) -> Vec<&'a Episode> {
+    let taken: Vec<(u32, u32)> = comparison
+        .matches()
+        .iter()
+        .filter(|m| m.verdict == Verdict::Sure)
+        .filter_map(|m| references.get(m.episode?))
+        .map(|r| (r.season, r.number))
+        .collect();
+    let distance = |e: &Episode| {
+        taken
+            .iter()
+            .filter(|(season, _)| *season == e.season)
+            .map(|(_, number)| number.abs_diff(e.number))
+            .min()
+            .unwrap_or(u32::MAX)
+    };
+    let mut left: Vec<&Episode> = episodes
+        .iter()
+        .filter(|e| !taken.contains(&(e.season, e.number)))
+        .collect();
+    left.sort_by_key(|e| distance(e));
+    left
+}
+
+/// The references that were kept, and the way to more of them.
+struct Shelf<'a> {
+    folder: PathBuf,
+    net: &'a dyn Net,
+    open: &'a mut dyn FnMut() -> Result<(Account, Session), String>,
+    access: Option<(Account, Session)>,
+    series: &'a str,
+    id: Option<SeriesId>,
+    language: String,
+    /// Why nothing more can be fetched.
+    trouble: Option<String>,
+    remaining: Option<u64>,
+    fetched: usize,
+}
+
+impl Shelf<'_> {
+    /// When the lines of a subtitle for the episode appear; `rank` 0 is the
+    /// best on offer. `None` if there is none that can be used.
+    fn starts(&mut self, episode: &Episode, rank: usize) -> Option<Vec<f64>> {
+        let more = match rank {
+            0 => String::new(),
+            n => format!(".{}", n + 1),
+        };
+        let path = self.folder.join(format!(
+            "S{:02}E{:02}.{}{more}.srt",
+            episode.season, episode.number, self.language
+        ));
         let data = match fs::read(&path) {
             Ok(data) => data,
             // Without access or allowance the others fare no better, but
             // those that were kept can still be used.
-            Err(_) if outcome.trouble.is_some() => continue,
-            Err(_) => {
-                let wanted = EpisodeOf {
-                    series: &series.name,
-                    id,
-                    season: episode.season,
-                    number: episode.number,
-                };
-                match fetch(net, open, &mut access, &wanted, &language) {
-                    Ok(Some((data, remaining))) => {
-                        outcome.remaining = remaining.or(outcome.remaining);
-                        // If it cannot be kept, it still serves this once.
-                        let _ = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, &data));
-                        data
-                    }
-                    Ok(None) => continue,
-                    Err(reason) => {
-                        outcome.trouble = Some(reason);
-                        continue;
-                    }
+            Err(_) if self.trouble.is_some() => return None,
+            Err(_) => match self.fetch(episode, rank) {
+                Ok(data) => {
+                    let data = data?;
+                    // If it cannot be kept, it still serves this once.
+                    let _ = fs::create_dir_all(&self.folder).and_then(|()| fs::write(&path, &data));
+                    data
                 }
-            }
+                Err(reason) => {
+                    self.trouble = Some(reason);
+                    return None;
+                }
+            },
         };
-        let starts = subtitle_times::of_srt(&data);
-        if starts.len() < MIN_LINES {
-            continue;
-        }
-        comparison.add(&starts);
-        references.push(Reference {
+        Some(subtitle_times::of_srt(&data)).filter(|starts| starts.len() >= MIN_LINES)
+    }
+
+    fn fetch(&mut self, episode: &Episode, rank: usize) -> Result<Option<Vec<u8>>, String> {
+        let (account, session) = match &mut self.access {
+            Some(access) => access,
+            None => self.access.insert((self.open)()?),
+        };
+        std::thread::sleep(PAUSE);
+        let wanted = EpisodeOf {
+            series: self.series,
+            id: self.id,
             season: episode.season,
             number: episode.number,
-            title: episode.title.clone(),
-            starts,
-        });
-        if comparison.settled() {
-            outcome.trouble = None;
-            break;
-        }
-    }
-    if references.is_empty() {
-        return Err(outcome.trouble.unwrap_or_else(|| "no_references".into()));
-    }
-    outcome.compared = references.len();
-    outcome.files = results(&job.files, &comparison, &references);
-    Ok(outcome)
-}
-
-/// A subtitle, and the downloads left today where the service says so.
-type Fetched = (Vec<u8>, Option<u64>);
-
-/// The best subtitle for an episode, if there is one.
-fn fetch(
-    net: &dyn Net,
-    open: &mut dyn FnMut() -> Result<(Account, Session), String>,
-    access: &mut Option<(Account, Session)>,
-    wanted: &EpisodeOf,
-    language: &str,
-) -> Result<Option<Fetched>, String> {
-    let (account, session) = match access {
-        Some(access) => access,
-        None => access.insert(open()?),
-    };
-    std::thread::sleep(PAUSE);
-    let offers = subtitles::search_episode(net, account, session, wanted, &[language.to_string()])?;
-    match offers.iter().find(|offer| offer.fits) {
-        Some(best) => subtitles::fetch(net, account, session, best.file_id).map(Some),
-        None => Ok(None),
+        };
+        let language = [self.language.clone()];
+        let offers = subtitles::search_episode(self.net, account, session, &wanted, &language)?;
+        let Some(offer) = offers.iter().filter(|offer| offer.fits).nth(rank) else {
+            return Ok(None);
+        };
+        let (data, remaining) = subtitles::fetch(self.net, account, session, offer.file_id)?;
+        self.fetched += 1;
+        self.remaining = remaining.or(self.remaining);
+        Ok(Some(data))
     }
 }
 
@@ -362,10 +454,20 @@ mod tests {
                 .nth(1)
                 .and_then(|rest| rest.split('&').next()?.parse().ok())
                 .unwrap();
-            Ok(json!({ "data": [{ "attributes": {
-                "language": "en",
-                "files": [{ "file_id": episode, "file_name": "x.srt" }]
-            }}]}))
+            // The best offer for episode 4 was made for another one.
+            let ids = if episode == 4 {
+                vec![40, 4]
+            } else {
+                vec![episode]
+            };
+            let offer = |id: u64| {
+                json!({ "attributes": {
+                    "language": "en",
+                    "download_count": id,
+                    "files": [{ "file_id": id, "file_name": "x.srt" }]
+                }})
+            };
+            Ok(json!({ "data": ids.into_iter().map(offer).collect::<Vec<_>>() }))
         }
 
         fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -457,6 +559,19 @@ mod tests {
         assert_eq!(outcome.remaining, Some(19));
         assert_eq!(found(&outcome)[0], (Sure, Some(3)));
         assert_eq!(outcome.files[0].title, "Part 3");
+
+        // A wrong subtitle for episode 4: the next one on offer is tried.
+        let all = std::mem::take(&mut job.files);
+        job.files = vec![
+            all[1].clone(),
+            all[2].clone(),
+            all[0].clone(),
+            disc(dir.path(), "Doctor Who s05e05.mkv", late(4)),
+        ];
+        let outcome = run(&job).unwrap();
+        assert_eq!(found(&outcome)[3], (Sure, Some(4)));
+        assert!(job.folder.join("tvmaze-7/S05E04.en.2.srt").exists());
+        job.files = all;
 
         let stop = recognise(&lookup, &net, &mut { account }, &job, &mut |_, _, _| false);
         assert_eq!(stop.unwrap_err(), "cancelled");

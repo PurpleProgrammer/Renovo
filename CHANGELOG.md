@@ -8,7 +8,7 @@ Versions follow [semantic versioning](https://semver.org/).
 ## 1.6.0 – unreleased
 
 ### New
-- **Recognise episodes by their content.** Ripped discs often come out in the wrong order. “Recognise by content” in “Series” (`renovo identify`) tells which episode each MKV file holds, whatever its name says. It compares when the subtitles appear with subtitles from OpenSubtitles.com, so the picture subtitles of a Blu-ray need no text recognition. Uncertain files are held back until you choose their episode.
+- **Recognise episodes by their content.** Ripped discs often come out in the wrong order. “Recognise by content” in “Series” (`renovo identify`) tells which episode each MKV file holds, whatever its name says. It compares when the subtitles appear with subtitles from OpenSubtitles.com, so the picture subtitles of a Blu-ray need no text recognition. Uncertain files are held back until you choose their episode or accept the suggestion.
 - **Files can swap names.** When episode 1 is to be called like episode 4 and the other way round, one run now renames both. Undo takes it back in one go.
 
 ### Fixed
